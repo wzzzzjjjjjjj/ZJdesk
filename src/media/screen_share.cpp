@@ -255,9 +255,11 @@ public:
             {
                 // Keep conversion off the decoder's streaming thread. Drop only decoded
                 // frames when it falls behind; encoded VP9 references stay intact.
+                // Give conversion more workers only when other cores can still run decode and display.
+                const int conversionThreads = QThread::idealThreadCount() >= 12 ? 8 : 4;
                 rawOutput = QStringLiteral(
                     "queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
-                    "videoconvert n-threads=4 ! video/x-raw,format=BGRx");
+                    "videoconvert n-threads=%1 ! video/x-raw,format=BGRx").arg(conversionThreads);
             }
 #endif
             description = QString("webrtcbin name=rtc bundle-policy=max-bundle latency=%1 "

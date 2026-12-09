@@ -200,7 +200,8 @@ ScreenShare 将只读映射的 GstBuffer 交给 QImage，最后一个图像引�
 这移除交接处的一次整帧复制，RGB 转换与 QPainter / OpenGL 上传仍存在。
 小端 Linux 的即播接收在局域网普通档下，在 VP9 解码器之后加一个单帧队列。
 队列满时丢弃最旧的已解码帧，将颜色转换与解码分到不同线程，避免丢弃 VP9 参考数据。
-`videoconvert` 使用 4 个转换线程输出 BGRx，按 Qt `RGB32` 的字节布局直接包装只读映射。
+`videoconvert` 输出 BGRx，按 Qt `RGB32` 的字节布局直接包装只读映射。
+Qt 报告有至少 12 个逻辑 CPU 可用时，转换最多用 8 个线程；其余机器保留 4 个。
 这条路径仍执行 CPU 颜色转换与 OpenGL 上传；其他接收模式保留原 RGB 路径。
 ShareStats 记录编解码均值 / 最大耗时、最大输出间隔、编码帧 / 关键帧大小、邮箱覆盖、实际编码器与回退原因。
 encoderQuantizer 读回编码器的 qp 配置属性，没有逐帧解析 VP9 码流中的量化值。
