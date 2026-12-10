@@ -18,7 +18,7 @@ ShareQuality::ShareQuality(const QSize &nativeSize, int maximumFps, int minimumF
         const bool conservative = mode == Mode::LowBandwidth;
         native = native.scaled(conservative ? QSize(960, 540) : QSize(1920, 1080), Qt::KeepAspectRatio).boundedTo(native);
         native = {qMax(2, native.width() / 2 * 2), qMax(2, native.height() / 2 * 2)};
-        maximumFps = qMin(maximumFps, conservative ? 15 : 30);
+        maximumFps = qMin(maximumFps, conservative ? 15 : 60);
         if (conservative) minimumFps = 5;
         minimumBitrate_ = 128000;
         maximumBitrate_ = conservative ? 800000 : 12000000;

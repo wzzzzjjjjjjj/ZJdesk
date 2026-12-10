@@ -1,5 +1,11 @@
 # ZJdesk 项目交接
 
+## 2026-12-09 跨子网 1080p60 与 Android 远控
+
+WAN 档位最高 1920×1080 / 60 fps。Linux 的即时播放复用并行颜色转换，降低解码后转交画面的耗时。Android 可以通过桌面端显示的地址与 9 位码配对，从手机本地历史恢复上次输入的码。桌面默认人工确认，可在远程控制设置中为 Android 切换到自动批准。APK 使用调试签名，用法见 [README](../README.md#用-android-控制-windows-或-linux)。
+
+Windows 和 Ubuntu 的 Release 回归分别通过 7 项和 6 项。Windows 隔离桌面、Linux Xvfb 和无窗口 Android 模拟器的实绘结果见 [验证记录](validation-wan-1080p60-android-20261209.md)。本轮测试使用公司 Wi-Fi 两个子网，独立公网、实体 Android 手机和 Windows 原生输入还待验收。
+
 ## 2026-11-12 首次必填与多设备名称历史
 
 没有有效配置时，客户端入口打开必填 Tailscale IPv4 配置窗口，空输入和普通局域网 IPv4 会保留窗口并提示。仅需一端填写，空白端可通过经过源地址校验的发现信息自动保存对端并关闭窗口。首次保存默认开启启动自动连接，内部别名为 `peer`。

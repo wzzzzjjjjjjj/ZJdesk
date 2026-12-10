@@ -39,6 +39,7 @@
 #include <QSettings>
 #include <QCheckBox>
 #include <QTemporaryDir>
+#include <QTcpServer>
 #include <QUdpSocket>
 #include <QClipboard>
 #include <ctime>
@@ -1045,6 +1046,38 @@ private slots:
         QVERIFY(settings.value("peer/autoConnect").toBool());
     }
 
+    void startupCanEnableAndCloseAndroidHost()
+    {
+        QSettings settings(QSettings::IniFormat, QSettings::UserScope, "ZJdesk", "network");
+        settings.clear();
+        auto cleanup = qScopeGuard([&] { settings.clear(); });
+        QTcpServer port;
+        QVERIFY(port.listen(QHostAddress::LocalHost, 0));
+        const QUrl url(QStringLiteral("ws://127.0.0.1:%1").arg(port.serverPort()));
+        port.close();
+        MainWindow window(url.toString(), {}, "Android test");
+        window.enableNetworkSetup();
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        window.showPeerSetup(true);
+        auto *dialog = window.findChild<QDialog *>("peerSetupDialog");
+        QVERIFY(dialog && dialog->isVisible());
+        auto *start = dialog->findChild<QPushButton *>("startMobileHost");
+        QVERIFY(start);
+        start->click();
+        QTRY_COMPARE(window.session_.state(), zjdesk::SessionCoordinator::State::WaitingForPeer);
+        QVERIFY(window.session_.mobileHost());
+        QVERIFY(!window.session_.profileEnabled_);
+        QVERIFY(!window.joinButton_->isEnabled());
+        QVERIFY(!window.meetingJoinButton_->isEnabled());
+        QCOMPARE(window.session_.remoteCode().size(), 9);
+        QVERIFY(window.mobileHostStatus_->text().contains(window.session_.remoteCode()));
+        window.mobileHostButton_->click();
+        QCOMPARE(window.session_.state(), zjdesk::SessionCoordinator::State::Idle);
+        QVERIFY(!window.session_.mobileHost());
+        QVERIFY(window.mobileHostStatus_->isHidden());
+    }
+
     void ipv4EntryPreservesSavedAlias()
     {
         QWidget panel;
@@ -1522,6 +1555,9 @@ private slots:
         auto *approval = window.findChild<QCheckBox *>("requireRemoteApproval");
         QVERIFY(approval && approval->isChecked());
         QVERIFY(window.session_.requiresRemoteApproval());
+        auto *mobileApproval = window.findChild<QCheckBox *>("requireMobileApproval");
+        QVERIFY(mobileApproval && mobileApproval->isChecked());
+        QVERIFY(window.session_.requiresMobileApproval());
         auto *policy = window.findChild<QComboBox *>("remoteCodePolicy");
         QVERIFY(policy);
         QCOMPARE(policy->count(), 3);
@@ -1530,9 +1566,13 @@ private slots:
         QCOMPARE(window.session_.remoteCodePolicy(), "three_days");
         policy->setCurrentIndex(2);
         approval->setChecked(false);
+        QVERIFY(window.session_.requiresMobileApproval());
+        mobileApproval->setChecked(false);
         MainWindow reopened("ws://127.0.0.1:8765", "", "Tester");
         QVERIFY(!reopened.findChild<QCheckBox *>("requireRemoteApproval")->isChecked());
         QVERIFY(!reopened.session_.requiresRemoteApproval());
+        QVERIFY(!reopened.findChild<QCheckBox *>("requireMobileApproval")->isChecked());
+        QVERIFY(!reopened.session_.requiresMobileApproval());
         QCOMPARE(reopened.findChild<QComboBox *>("remoteCodePolicy")->currentData().toString(), "never");
         QCOMPARE(reopened.session_.remoteCodePolicy(), "never");
         QVERIFY(zjdesk::protocol::isRemoteIdentityValid(preferences.value("identity").toString()));
@@ -1557,6 +1597,14 @@ private slots:
         QVERIFY(error && !error->isHidden() && !error->text().isEmpty());
         QSettings preferences(QSettings::IniFormat, QSettings::UserScope, "ZJdesk", "remote-control");
         QCOMPARE(preferences.value("codePolicy", "startup").toString(), "startup");
+        auto *mobileApproval = window.findChild<QCheckBox *>("requireMobileApproval");
+        QVERIFY(mobileApproval && mobileApproval->isChecked());
+        mobileApproval->setChecked(false);
+        QVERIFY(mobileApproval->isChecked());
+        QVERIFY(window.session_.requiresMobileApproval());
+        auto *mobileError = window.findChild<QLabel *>("mobileApprovalError");
+        QVERIFY(mobileError && !mobileError->isHidden());
+        QVERIFY(preferences.value("requireMobileApproval", true).toBool());
     }
 
     void remoteCodeApprovalCanBeAutomaticWithoutDesktopInput()
@@ -1580,6 +1628,22 @@ private slots:
         host.receiveControlRequest(request);
         QCOMPARE(host.remoteState(), Remote::Controlled);
         host.clearControl();
+        host.mobileHost_ = true;
+        host.receiveControlRequest(request);
+        QCOMPARE(host.remoteState(), Remote::Pending);
+        host.setRequiresMobileApproval(false);
+        QCOMPARE(host.remoteState(), Remote::Pending);
+        host.clearControl();
+        host.setRequiresRemoteApproval(true);
+        host.receiveControlRequest(request);
+        QCOMPARE(host.remoteState(), Remote::Controlled);
+        host.clearControl();
+        host.setRequiresMobileApproval(true);
+        host.receiveControlRequest(request);
+        QCOMPARE(host.remoteState(), Remote::Pending);
+        host.clearControl();
+        host.mobileHost_ = false;
+        host.setRequiresRemoteApproval(false);
         host.remoteAccess_ = false;
         host.receiveControlRequest(request);
         QCOMPARE(host.remoteState(), Remote::Pending); // Legacy rooms cannot bypass consent.
@@ -4109,7 +4173,7 @@ sys.stdout.buffer.write(data)
         QTest::newRow("30fps") << 30 << false;
         QTest::newRow("60fps") << 60 << false;
         QTest::newRow("auto") << 0 << false;
-        QTest::newRow("wan-30fps") << 0 << true;
+        QTest::newRow("wan-30fps") << 30 << true;
     }
 
     void screenShareFrameRates()

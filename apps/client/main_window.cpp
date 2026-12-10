@@ -681,6 +681,32 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
         preferences.setValue("requireApproval", enabled);
     });
     settingsBodyLayout->addWidget(requireApproval);
+    auto *requireMobileApproval = new QCheckBox(QStringLiteral("Android 连接需要二次确认"));
+    requireMobileApproval->setObjectName("requireMobileApproval");
+    requireMobileApproval->setChecked(remotePreferences.value("requireMobileApproval", true).toBool());
+    session_.setRequiresMobileApproval(requireMobileApproval->isChecked());
+    requireMobileApproval->setToolTip(QStringLiteral("取消勾选后，Android 通过当前校验码配对便会自动获得控制权限。下次请求生效。"));
+    auto *mobileApprovalError = text(QStringLiteral("Android 确认设置保存失败，仍使用原设置"), "mobileApprovalError");
+    mobileApprovalError->setWordWrap(true);
+    mobileApprovalError->hide();
+    connect(requireMobileApproval, &QCheckBox::toggled, this, [this, requireMobileApproval, mobileApprovalError](bool enabled) {
+        QSettings preferences(QSettings::IniFormat, QSettings::UserScope, "ZJdesk", "remote-control");
+        preferences.setValue("requireMobileApproval", enabled);
+        preferences.sync();
+        if (preferences.status() != QSettings::NoError)
+        {
+            const bool previous = session_.requiresMobileApproval();
+            preferences.setValue("requireMobileApproval", previous);
+            const QSignalBlocker blocker(requireMobileApproval);
+            requireMobileApproval->setChecked(previous);
+            mobileApprovalError->show();
+            return;
+        }
+        session_.setRequiresMobileApproval(enabled);
+        mobileApprovalError->hide();
+    });
+    settingsBodyLayout->addWidget(requireMobileApproval);
+    settingsBodyLayout->addWidget(mobileApprovalError);
     auto *codePolicy = new QComboBox;
     codePolicy->setObjectName("remoteCodePolicy");
     codePolicy->addItem(QStringLiteral("每次打开变化"), "startup");
@@ -1572,6 +1598,19 @@ void MainWindow::enableNetworkSetup()
     networkStatus_ = text({}, "networkStatus");
     networkStatus_->setWordWrap(true);
     layout->addWidget(networkStatus_);
+    mobileHostButton_ = new QPushButton(QStringLiteral("允许 Android 连接"));
+    mobileHostButton_->setObjectName("mobileHostButton");
+    layout->addWidget(mobileHostButton_, 0, Qt::AlignLeft);
+    mobileHostStatus_ = text({}, "mobileHostStatus");
+    mobileHostStatus_->setWordWrap(true);
+    mobileHostStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(mobileHostStatus_);
+    connect(mobileHostButton_, &QPushButton::clicked, this, [this] {
+        if (session_.mobileHost())
+            invalidateNetworkSetup();
+        else
+            startMobileHost();
+    });
     if (connectionLayout_) connectionLayout_->addWidget(panel, 1);
     connect(networkPeer_, &QComboBox::activated, this, &MainWindow::selectPeerDevice);
     connect(&networkSetup_, &zjdesk::NetworkSetup::peerNetworkDiscovered, this, &MainWindow::learnPeerNetwork);
@@ -1609,7 +1648,7 @@ void MainWindow::enableNetworkSetup()
 
 void MainWindow::verifyStartupPeer()
 {
-    if (!networkPeer_) return;
+    if (!networkPeer_ || session_.mobileHost()) return;
     if (networkPeer_->currentIndex() < 0 || !peerProfile_.error().isEmpty())
     {
         showPeerSetup();
@@ -1638,6 +1677,7 @@ void MainWindow::verifyStartupPeer()
 
 void MainWindow::learnPeerNetwork(const QString &tailscaleAddress, const QStringList &addresses, const QString &deviceName)
 {
+    if (session_.mobileHost()) return;
     if (!QHostAddress(tailscaleAddress).isInSubnet(QHostAddress("100.64.0.0"), 10)) return;
     const bool first = peerProfile_.alias.isEmpty() && peerProfile_.lanAddress.isEmpty() && peerProfile_.tailscaleAddress.isEmpty();
     if (!first && (!peerProfile_.autoDiscover || peerProfile_.tailscaleAddress != tailscaleAddress)) return;
@@ -1801,6 +1841,13 @@ void MainWindow::showPeerSetup(bool required)
         verifyStartupPeer();
     });
     connect(address, &Ipv4AddressEdit::returnPressed, connectButton, &QPushButton::click);
+    auto *mobile = new QPushButton(QStringLiteral("允许 Android 连接"), dialog);
+    mobile->setObjectName("startMobileHost");
+    layout->addWidget(mobile);
+    connect(mobile, &QPushButton::clicked, dialog, [this, dialog] {
+        dialog->accept();
+        startMobileHost();
+    });
     connect(dialog, &QDialog::rejected, this, [this, required] {
         if (required && !peerProfile_.error().isEmpty()) close();
     });
@@ -2295,6 +2342,23 @@ void MainWindow::refreshSession()
     const bool remote = session_.remoteAccess();
     const bool ready = remote && state == State::WaitingForPeer;
     const bool startup = networkPeer_ != nullptr;
+    const bool mobile = session_.mobileHost();
+    if (startup && mobileHostButton_)
+    {
+        mobileHostButton_->setText(mobile ? QStringLiteral("关闭 Android 连接") : QStringLiteral("允许 Android 连接"));
+        mobileHostStatus_->setVisible(mobile);
+        if (mobile)
+        {
+            const int port = networkServerOverride_.port(8765);
+            QStringList addresses;
+            for (const auto &address : zjdesk::NetworkSetup::localAddresses())
+                addresses.append(QStringLiteral("%1:%2").arg(address).arg(port));
+            mobileHostStatus_->setText(session_.remoteCode().isEmpty() ? session_.detail() :
+                QStringLiteral("电脑地址 %1\n校验码 %2").arg(addresses.join(QStringLiteral(" / ")), session_.remoteCode()));
+        }
+        networkPeer_->setEnabled(!mobile);
+        findChild<QPushButton *>("addPeerDevice")->setEnabled(!mobile);
+    }
     remoteCodeLabel_->setText(session_.remoteCode().isEmpty() ? QStringLiteral("未在线") : session_.remoteCode());
     if (copyCodeButton_)
         copyCodeButton_->setEnabled(!session_.remoteCode().isEmpty());
@@ -2316,8 +2380,8 @@ void MainWindow::refreshSession()
     if (startup && idle)
         joinEnabled = networkPeer_->currentIndex() >= 0 && !networkVerifying_;
     if (startup && ready) joinEnabled = false;
-    joinButton_->setEnabled(joinEnabled);
-    meetingJoinButton_->setEnabled(networkReady && (idle || meeting || ready));
+    joinButton_->setEnabled(!mobile && joinEnabled);
+    meetingJoinButton_->setEnabled(!mobile && networkReady && (idle || meeting || ready));
     joinButton_->setText(idle ? (startup ? QStringLiteral("连接服务") : QStringLiteral("获取校验码"))
         : ready ? (startup ? QStringLiteral("服务已连接") : QStringLiteral("连接对方"))
         : state == State::Connecting || state == State::Joining ? QStringLiteral("取消连接") : QStringLiteral("断开连接"));
@@ -2357,6 +2421,14 @@ void MainWindow::startRemoteAccess()
         ? QStringLiteral("我") : meetingNameEdit_->text().trimmed();
     session_.startRemoteAccess(QUrl(serverEdit_->text().trimmed()), nickname,
         networkPeer_ ? networkSetup_.configuration().peerAddress() : QString());
+}
+
+void MainWindow::startMobileHost()
+{
+    invalidateNetworkSetup();
+    const auto nickname = meetingNameEdit_->text().trimmed();
+    const QUrl local(QStringLiteral("ws://127.0.0.1:%1").arg(networkServerOverride_.port(8765)));
+    session_.startRemoteAccess(local, nickname.isEmpty() ? QStringLiteral("我") : nickname, {}, true);
 }
 
 void MainWindow::refreshRemoteHistory()

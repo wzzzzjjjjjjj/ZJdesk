@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
@@ -17,12 +18,15 @@
 class InputTarget final : public QWidget
 {
 public:
-    int moves = 0, presses = 0, releases = 0;
+    int moves = 0, presses = 0, releases = 0, keys = 0, scrolls = 0;
+    QString typed;
     int animationFrame = 0;
 protected:
     void mouseMoveEvent(QMouseEvent *) override { ++moves; }
     void mousePressEvent(QMouseEvent *) override { ++presses; update(); }
     void mouseReleaseEvent(QMouseEvent *) override { ++releases; update(); }
+    void keyPressEvent(QKeyEvent *event) override { ++keys; typed += event->text(); update(); }
+    void wheelEvent(QWheelEvent *) override { ++scrolls; update(); }
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
@@ -30,7 +34,8 @@ protected:
         painter.fillRect((animationFrame * 7) % width(), 0, 24, height(), QColor("#d98426"));
         painter.setPen(Qt::white);
         painter.drawText(rect(), Qt::AlignCenter,
-            QString("ZJdesk remote input test\npresses=%1 releases=%2").arg(presses).arg(releases));
+            QString("ZJdesk remote input test\npresses=%1 releases=%2 keys=%3 scrolls=%4")
+                .arg(presses).arg(releases).arg(keys).arg(scrolls));
     }
 };
 
@@ -45,6 +50,8 @@ int main(int argc, char **argv)
         {"output", "JSON lines report.", "path"},
         {"present", "Render received frames with the client OpenGL surface."},
         {"animate", "Animate the host test window at 30 FPS."},
+        {"mobile-host", "Accept an Android probe, with explicit approval after a five-second check."},
+        {"mobile-auto-approve", "Automatically approve paired Android requests."},
         {"media-only", "Skip the host test window and remote input."},
         {"seconds", "Test duration.", "seconds", "45"}});
     parser.process(app);
@@ -59,7 +66,11 @@ int main(int argc, char **argv)
         output.flush();
     };
     const bool host = parser.isSet("host");
+    const bool mobileHost = parser.isSet("mobile-host");
+    const bool mobileAutoApprove = parser.isSet("mobile-auto-approve");
     const bool mediaOnly = parser.isSet("media-only");
+    if (mobileHost && (!host || !parser.isSet("listen"))) return 2;
+    if (mobileAutoApprove && !mobileHost) return 2;
     const bool present = !host && parser.isSet("present");
     VideoSurface surface;
     if (present)
@@ -78,11 +89,12 @@ int main(int argc, char **argv)
     {
         target.setWindowTitle("ZJdesk remote input test");
         target.setWindowFlag(Qt::WindowStaysOnTopHint);
-        target.setAttribute(Qt::WA_ShowWithoutActivating);
+        if (!mobileHost) target.setAttribute(Qt::WA_ShowWithoutActivating);
         target.setMouseTracking(true);
         target.resize(400, 240);
         target.move(QGuiApplication::primaryScreen()->geometry().center() - QPoint(200, 120));
         target.show();
+        if (mobileHost) target.activateWindow();
         if (parser.isSet("animate")) animation.start(33);
     }
     bool dialed = false, sent = false;
@@ -93,6 +105,7 @@ int main(int argc, char **argv)
     quint64 previousPresented = 0;
     zjdesk::NetworkSetup network;
     zjdesk::SessionCoordinator session;
+    session.setRequiresMobileApproval(!mobileAutoApprove);
     QObject::connect(session.events(), &zjdesk::EventLog::appended, &app,
         [&](const QString &message) { record({{"event", "log"}, {"message", message}}); });
     QObject::connect(&network, &zjdesk::NetworkSetup::finished, &app, [&](bool ok, const QString &detail) {
@@ -103,13 +116,31 @@ int main(int argc, char **argv)
     QObject::connect(&session, &zjdesk::SessionCoordinator::stateChanged, &app,
         [&](zjdesk::SessionCoordinator::State state) {
             record({{"event", "state"}, {"state", int(state)}, {"detail", session.detail()}});
+            if (mobileHost && state == zjdesk::SessionCoordinator::State::WaitingForPeer)
+                record({{"event", "mobile-ready"}, {"code", session.remoteCode()}});
             if (!host && !dialed && state == zjdesk::SessionCoordinator::State::WaitingForPeer)
                 dialed = session.connectRemoteIp();
         });
     QObject::connect(&session, &zjdesk::SessionCoordinator::remoteChanged, &app, [&] {
         record({{"event", "remote"}, {"state", int(session.remoteState())}, {"detail", session.remoteDetail()}});
         if (host && session.remoteState() == zjdesk::SessionCoordinator::RemoteState::Pending)
-            session.grantControl();
+        {
+            if (mobileAutoApprove)
+            {
+                record({{"event", "mobile-approval"}, {"gated", true}});
+                app.exit(6);
+                return;
+            }
+            if (mobileHost)
+                QTimer::singleShot(5000, &app, [&] {
+                    const bool gated = session.remoteState() == zjdesk::SessionCoordinator::RemoteState::Pending
+                        && !session.screenActive() && target.presses == 0;
+                    record({{"event", "mobile-approval"}, {"gated", gated}});
+                    if (!gated || !session.grantControl()) app.exit(6);
+                });
+            else
+                session.grantControl();
+        }
     });
     QObject::connect(&session, &zjdesk::SessionCoordinator::shareFrame, &app,
         [&](const QImage &frame) {
@@ -157,16 +188,23 @@ int main(int argc, char **argv)
         });
     QTimer::singleShot(seconds * 1000, Qt::PreciseTimer, &app, [&] {
         const bool ok = mediaOnly ? frames >= 30
-            : host ? target.moves > 0 && target.presses == 1 && target.releases == 1
+            : host ? target.moves > 0 && target.presses >= 1 && target.releases == target.presses
+                       && (mobileHost || target.presses == 1)
                              : frames >= 30 && accepted == 3;
         record({{"event", "result"}, {"ok", ok}, {"frames", frames}, {"accepted", accepted},
-            {"moves", target.moves}, {"presses", target.presses}, {"releases", target.releases}, {"maximumRttMs", maximumRttMs}});
+            {"moves", target.moves}, {"presses", target.presses}, {"releases", target.releases},
+            {"keys", target.keys}, {"typed", target.typed}, {"scrolls", target.scrolls}, {"maximumRttMs", maximumRttMs}});
         session.leave();
         app.exit(ok ? 0 : 4);
     });
     QTimer::singleShot(0, &app, [&] {
         if (parser.isSet("listen") && !network.startLocalServer(quint16(server.port(8765))))
             return app.exit(5);
+        if (mobileHost)
+        {
+            if (!session.startRemoteAccess(server, "ProbeHost", {}, true)) app.exit(3);
+            return;
+        }
         network.verifyPeer(parser.value("peer"), server);
     });
     const int result = app.exec();

@@ -92,7 +92,8 @@ public:
 #endif
     }
 
-    void start(bool sender, const QString &source, quint64 epoch, int targetFps, const QSize &nativeSize, int maximumFps)
+    void start(bool sender, const QString &source, quint64 epoch, int targetFps, const QSize &nativeSize,
+        int maximumFps, bool mobilePeer)
     {
 #ifdef ZJDESK_HAS_GSTREAMER
         release();
@@ -118,7 +119,7 @@ public:
         const bool conservative = qEnvironmentVariable("ZJDESK_SHARE_LOW_BANDWIDTH") == "1";
         const QHostAddress verifiedLocal(qEnvironmentVariable("ZJDESK_WEBRTC_LOCAL_ADDRESS"));
         const QHostAddress verifiedPeer(qEnvironmentVariable("ZJDESK_WEBRTC_PEER_ADDRESS"));
-        bool wideArea = qEnvironmentVariable("ZJDESK_SHARE_WAN") == "1"
+        bool wideArea = mobilePeer || qEnvironmentVariable("ZJDESK_SHARE_WAN") == "1"
             || verifiedLocal.isInSubnet(QHostAddress("100.64.0.0"), 10);
         if (!verifiedPeer.isNull())
             for (const auto &networkInterface : QNetworkInterface::allInterfaces())
@@ -251,7 +252,7 @@ public:
             requestedLatencyMs_ = latency;
             QString rawOutput = QStringLiteral("videoconvert ! video/x-raw,format=RGB");
 #if defined(Q_OS_LINUX) && Q_BYTE_ORDER == Q_LITTLE_ENDIAN
-            if (!lowBandwidth_ && playback_ == ScreenShare::Playback::Immediate)
+            if (!conservative && playback_ == ScreenShare::Playback::Immediate)
             {
                 // Keep conversion off the decoder's streaming thread. Drop only decoded
                 // frames when it falls behind; encoded VP9 references stay intact.
@@ -321,7 +322,7 @@ public:
             g_object_get(ice, "agent", &agent, nullptr);
             if (agent)
             {
-                const auto address = qEnvironmentVariable("ZJDESK_WEBRTC_LOCAL_ADDRESS");
+                const auto address = mobilePeer ? QString() : qEnvironmentVariable("ZJDESK_WEBRTC_LOCAL_ADDRESS");
                 if (!address.isEmpty())
                 {
                     NiceAddress local;
@@ -593,6 +594,7 @@ public:
         Q_UNUSED(targetFps)
         Q_UNUSED(nativeSize)
         Q_UNUSED(maximumFps)
+        Q_UNUSED(mobilePeer)
         emit statusChanged(epoch, "failed", QStringLiteral("当前构建未启用 GStreamer"));
 #endif
     }
@@ -1901,7 +1903,8 @@ int ScreenShare::displayMaximumFps()
     return 60;
 }
 
-void ScreenShare::start(bool sender, const QString &source, quint64 epoch, int targetFps, int peerMaximumFps)
+void ScreenShare::start(bool sender, const QString &source, quint64 epoch, int targetFps,
+    int peerMaximumFps, bool mobilePeer)
 {
     presentationClock_.invalidate();
     QSize nativeSize = source == "test-hd" || source == "test-latency" ? QSize(1920, 1080) : QSize(640, 480);
@@ -1927,8 +1930,8 @@ void ScreenShare::start(bool sender, const QString &source, quint64 epoch, int t
         mailbox_.waitTiming = {};
         pendingPosition_.reset();
     }
-    QMetaObject::invokeMethod(worker_, [this, sender, source, epoch, targetFps, nativeSize, maximumFps] {
-        worker_->start(sender, source, epoch, targetFps, nativeSize, maximumFps);
+    QMetaObject::invokeMethod(worker_, [this, sender, source, epoch, targetFps, nativeSize, maximumFps, mobilePeer] {
+        worker_->start(sender, source, epoch, targetFps, nativeSize, maximumFps, mobilePeer);
     });
 }
 

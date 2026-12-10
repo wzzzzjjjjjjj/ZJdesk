@@ -345,8 +345,8 @@ SessionCoordinator::SessionCoordinator(QObject *parent) : QObject(parent)
             changeState(State::Joining, remotePeerAddress_.isEmpty() ? QStringLiteral("正在获取本机校验码") : QStringLiteral("正在注册远程控制服务"));
             QJsonObject registration{{"name", name_}};
             if (!remotePeerAddress_.isEmpty()) registration.insert("peerAddress", remotePeerAddress_);
-            registeredRemoteCodePolicy_ = remoteCodePolicy_;
-            if (remoteCodePolicy_ != "startup")
+            registeredRemoteCodePolicy_ = mobileHost_ ? QStringLiteral("startup") : remoteCodePolicy_;
+            if (registeredRemoteCodePolicy_ != "startup")
             {
                 registration.insert("codePolicy", remoteCodePolicy_);
                 registration.insert("identity", remoteIdentity_);
@@ -392,6 +392,7 @@ bool SessionCoordinator::join(const QUrl &url, const QString &roomId, const QStr
     if (state_ != State::Idle && state_ != State::Failed)
         return false;
     remoteAccess_ = false;
+    mobileHost_ = false;
     roomType_ = type;
     if (!url.isValid() || (url.scheme() != "ws" && url.scheme() != "wss")
         || url.host().isEmpty() || !url.userInfo().isEmpty()
@@ -425,7 +426,7 @@ bool SessionCoordinator::setRemoteCodePolicy(const QString &policy, const QStrin
     return true;
 }
 
-bool SessionCoordinator::startRemoteAccess(const QUrl &url, const QString &name, const QString &peerAddress)
+bool SessionCoordinator::startRemoteAccess(const QUrl &url, const QString &name, const QString &peerAddress, bool mobileHost)
 {
     if (state_ != State::Idle && state_ != State::Failed) return false;
     if (!url.isValid() || (url.scheme() != "ws" && url.scheme() != "wss")
@@ -436,6 +437,7 @@ bool SessionCoordinator::startRemoteAccess(const QUrl &url, const QString &name,
         return false;
     }
     remoteAccess_ = true;
+    mobileHost_ = mobileHost;
     remotePeerAddress_ = peerAddress;
     roomType_ = RoomType::Assistance;
     remoteCode_.clear();
@@ -525,6 +527,7 @@ void SessionCoordinator::leave()
     remoteDialPending_ = false;
     remoteConnecting_ = false;
     remoteAccess_ = false;
+    mobileHost_ = false;
     changeState(State::Idle, QStringLiteral("连接已断开"));
     emit membersChanged();
 }
@@ -768,7 +771,7 @@ bool SessionCoordinator::startScreenShare(const QString &source, int targetFps)
     const int receiverFps = controlStartedShare_
         ? (peerMaximumFps_ > 0 ? qMin(peerMaximumFps_, 60) : 60)
         : peerMaximumFps_;
-    screen_.start(true, source, ++shareEpoch_, targetFps, receiverFps);
+    screen_.start(true, source, ++shareEpoch_, targetFps, receiverFps, mobileHost_);
     emit shareChanged();
     return true;
 }
@@ -893,9 +896,10 @@ void SessionCoordinator::sendControlGrant()
     inputReceiver_.authorize(shareEpoch_, control_.epoch(), roomType_ == RoomType::Meeting ? meetingControlPeerId_ : QString());
     controlDeadline_.stop();
     remoteDetail_ = QStringLiteral("对方正在控制本机，点击结束控制可立即收回");
+    const bool fileClipboard = roomType_ == RoomType::Assistance && !mobileHost_;
     sendControlMessage({{"action", "grant"}, {"epoch", QString::number(control_.epoch())},
         {"requestId", controlRequestId_}, {"cursorSync", true},
-        {"fileClipboard", roomType_ == RoomType::Assistance}, {"fileClipboardReverse", roomType_ == RoomType::Assistance}});
+        {"fileClipboard", fileClipboard}, {"fileClipboardReverse", fileClipboard}});
     emit remoteChanged();
 }
 
@@ -1120,7 +1124,7 @@ void SessionCoordinator::receiveControl(const QJsonObject &message)
     }
     else if (action == "revoke")
         stopControl();
-    else if (action == "file_ready" && remoteState_ == RemoteState::Controlled && !receivingScreen_
+    else if (action == "file_ready" && !mobileHost_ && remoteState_ == RemoteState::Controlled && !receivingScreen_
         && message.value("epoch").toString() == QString::number(control_.epoch()))
     {
         peerFileReady_ = true;
@@ -1231,10 +1235,13 @@ void SessionCoordinator::receiveControlRequest(const QJsonObject &message)
     {
         controlRequestId_ = requestId;
         remoteState_ = RemoteState::Pending;
-        remoteDetail_ = peerName_ + QStringLiteral(" 请求控制本机（含双方文件复制），请选择允许或拒绝");
+        remoteDetail_ = peerName_ + (mobileHost_ ? QStringLiteral(" 请求控制本机，请选择允许或拒绝")
+            : QStringLiteral(" 请求控制本机（含双方文件复制），请选择允许或拒绝"));
         controlDeadline_.start(30000);
+        if (remoteAccess_ && mobileHost_ && !requireMobileApproval_ && grantControl())
+            return;
         emit remoteChanged();
-        if (remoteAccess_ && !requireRemoteApproval_)
+        if (remoteAccess_ && !mobileHost_ && !requireRemoteApproval_)
             grantControl();
     }
     else if (action == "revoke" && !controlRequestId_.isEmpty() && requestId == controlRequestId_)

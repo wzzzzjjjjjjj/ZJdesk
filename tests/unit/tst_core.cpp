@@ -204,8 +204,12 @@ private slots:
     {
         using Quality = zjdesk::ShareQuality;
         Quality quality(QSize(1920, 1080), 60, Quality::MinimumFps, Quality::Mode::WideArea);
-        QVERIFY(!quality.observe(20, 20));
-        QVERIFY(quality.observe(20, 20));
+        for (const int fps : {50, 45, 40, 30, 24})
+        {
+            QVERIFY(!quality.observe(20, 20));
+            QVERIFY(quality.observe(20, 20));
+            QCOMPARE(quality.profile().fps, fps);
+        }
         QCOMPARE(quality.profile().fps, 24);
 
         // Queued frames can arrive faster than the current sender profile for one window.
@@ -549,31 +553,34 @@ private slots:
         QCOMPARE(small.profile().size, QSize(320, 240));
     }
 
-    void wideAreaQualityTargets1080p30AndRecovers()
+    void wideAreaQualityTargets1080p60AndRecovers()
     {
         using Mode = zjdesk::ShareQuality::Mode;
         zjdesk::ShareQuality quality(QSize(3840, 2160), 144, 24, Mode::WideArea);
         QCOMPARE(quality.profile().size, QSize(1920, 1080));
-        QCOMPARE(quality.profile().fps, 30);
+        QCOMPARE(quality.profile().fps, 60);
         const int bitrate = quality.profile().bitrate();
         QVERIFY(bitrate >= 4000000 && bitrate <= 12000000);
         for (int i = 0; i < 100; ++i) quality.observeNetwork(-1, -1, 300);
         QCOMPARE(quality.profile().bitrate(), 128000);
         for (int i = 0; i < 900; ++i) quality.observeNetwork(-1, -1, 0);
         QCOMPARE(quality.profile().bitrate(), bitrate);
-        QVERIFY(!quality.observe(1, 1));
-        QVERIFY(quality.observe(1, 1));
-        QCOMPARE(quality.profile().size, QSize(1920, 1080));
-        QCOMPARE(quality.profile().fps, 24);
+        for (const int fps : {50, 45, 40, 30, 24})
+        {
+            QVERIFY(!quality.observe(1, 1));
+            QVERIFY(quality.observe(1, 1));
+            QCOMPARE(quality.profile().size, QSize(1920, 1080));
+            QCOMPARE(quality.profile().fps, fps);
+        }
         QVERIFY(!quality.observe(1, 1));
         QVERIFY(quality.observe(1, 1));
         QCOMPARE(quality.profile().size, QSize(1600, 900));
         for (int i = 0; i < 60; ++i) quality.observe(0, 0);
         QCOMPARE(quality.profile().size, QSize(640, 360));
         QCOMPARE(quality.profile().fps, 5);
-        for (int i = 0; i < 900; ++i) quality.observe(30, 30);
+        for (int i = 0; i < 900; ++i) quality.observe(60, 60);
         QCOMPARE(quality.profile().size, QSize(1920, 1080));
-        QCOMPARE(quality.profile().fps, 30);
+        QCOMPARE(quality.profile().fps, 60);
         zjdesk::ShareQuality small(QSize(320, 240), 15, 24, Mode::WideArea);
         QCOMPARE(small.profile().size, QSize(320, 240));
         QCOMPARE(small.profile().fps, 15);

@@ -50,6 +50,7 @@ private:
     void refreshRemoteHistory();
     void rememberRemotePeer(const QString &code, const QString &name);
     void verifyStartupPeer();
+    void startMobileHost();
     void invalidateNetworkSetup();
     void refreshNetworkPeerHistory();
     void learnPeerNetwork(const QString &tailscaleAddress, const QStringList &addresses, const QString &deviceName = {});
@@ -91,6 +92,8 @@ private:
     QList<zjdesk::PeerProfile> recentPeers_;
     bool networkVerifying_ = false;
     QLabel *networkStatus_ = nullptr;
+    QPushButton *mobileHostButton_ = nullptr;
+    QLabel *mobileHostStatus_ = nullptr;
     QLineEdit *serverEdit_ = nullptr;
     QLineEdit *roomEdit_ = nullptr;
     QComboBox *remoteHistory_ = nullptr;

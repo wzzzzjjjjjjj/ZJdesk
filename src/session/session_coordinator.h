@@ -35,7 +35,8 @@ public:
     ~SessionCoordinator() override;
     bool join(const QUrl &url, const QString &roomId, const QString &name, RoomType type = RoomType::Assistance);
     void leave();
-    bool startRemoteAccess(const QUrl &url, const QString &name, const QString &peerAddress = {});
+    bool startRemoteAccess(const QUrl &url, const QString &name, const QString &peerAddress = {}, bool mobileHost = false);
+    bool mobileHost() const { return mobileHost_; }
     bool connectRemote(const QString &code);
     bool connectRemoteIp();
     bool setPeerProfile(const PeerProfile &profile, const QUrl &serverOverride, const QString &name);
@@ -46,6 +47,8 @@ public:
     bool remoteConnecting() const { return remoteConnecting_; }
     bool requiresRemoteApproval() const { return requireRemoteApproval_; }
     void setRequiresRemoteApproval(bool enabled) { requireRemoteApproval_ = enabled; }
+    bool requiresMobileApproval() const { return requireMobileApproval_; }
+    void setRequiresMobileApproval(bool enabled) { requireMobileApproval_ = enabled; }
     bool setRemoteCodePolicy(const QString &policy, const QString &identity);
     QString remoteCodePolicy() const { return remoteCodePolicy_; }
     bool sendNegotiation(const QString &type, const QJsonObject &payload);
@@ -210,6 +213,8 @@ private:
     QString profileShareSource_;
     int profileShareFps_ = 0;
     bool remoteAccess_ = false, remoteDialPending_ = false, remoteConnecting_ = false, requireRemoteApproval_ = true;
+    bool mobileHost_ = false;
+    bool requireMobileApproval_ = true;
     QString remoteCode_;
     QString remoteCodePolicy_ = "startup", registeredRemoteCodePolicy_ = "startup", remoteIdentity_;
     EventLog events_;

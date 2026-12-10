@@ -90,7 +90,7 @@ Windows 被控后端已实现，真实键鼠和持续画质 / 帧率验收状态
 
 ## 网络要求
 
-屏幕共享在已验证源地址属于 Tailscale `100.64.0.0/10`，或对端位于所选网卡子网之外时，自动使用 WAN 策略，最高 1920×1080 / 30 fps、VP9 4:2:0。GCC 从 4 Mbps 启动，在 128 kbps～12 Mbps 预算内调整，编码目标保留 20% 余量。编码端跟不上时连续两个 1 秒窗口即降档；只有对端掉帧而编码正常时要求连续四个窗口，避免一次链路停顿把整场会话压到低档，稳定后逐步恢复。WAN RTP 封包为 1100 字节，为 VPN 路径的协议开销留出余量。WAN 接收缓冲默认 400 ms，按时钟交付帧，优先流畅度，相比 200 ms 配置增加约 200 ms 画面延迟。`ZJDESK_WEBRTC_LATENCY_MS` 可选择 30、50、100、150、200 或 400 ms。实际帧率取决于双端性能与链路容量。两端需运行新版并验证对端可达地址，再由被控端授权。实现、实测和验收边界见 [跨网 1080p30 验证](docs/validation-wan-1080p30-20261110.md)。
+屏幕共享在已验证源地址属于 Tailscale `100.64.0.0/10`，或对端位于所选网卡子网之外时，自动使用 WAN 策略，最高 1920×1080 / 60 fps、VP9 4:2:0。GCC 从 4 Mbps 启动，在 128 kbps～12 Mbps 预算内调整，编码目标保留 20% 余量。编码端持续跟不上或接收端连续掉帧时按档位降低帧率或分辨率，稳定后逐步恢复。WAN RTP 封包为 1100 字节，默认接收缓冲为 400 ms。`ZJDESK_WEBRTC_LATENCY_MS` 可选择 30、50、100、150、200 或 400 ms。实际帧率取决于双端性能与链路容量。两端需运行新版并验证对端可达地址，再由被控端授权。[跨网与 Android 实测](docs/validation-wan-1080p60-android-20261209.md)
 
 入房使用的信令连接与传输画面 / 音频 / 文件的 WebRTC 连接是两条路径：**校验码配对或会议入会成功，不代表媒体和远控通道已连通。**
 
@@ -219,7 +219,7 @@ ShareStats 的 `localAddress` / `remoteAddress` 记录实际选中地址。未�
 
 两端已加入同一 Tailnet 时，Linux 新版客户端自动提供共用信令服务。
 Windows 填 Linux `100.87.60.58`，Linux 填 Windows `100.122.3.99`，两端分别点击「连接服务」，再按被控端的二次验证设置授权。
-启动验证会选择本机 Tailscale 源地址并更新 `ZJDESK_WEBRTC_LOCAL_ADDRESS` 与 `ZJDESK_WEBRTC_PEER_ADDRESS`，自动启用 WAN 1080p30 策略。
+启动验证会选择本机 Tailscale 源地址并更新 `ZJDESK_WEBRTC_LOCAL_ADDRESS` 与 `ZJDESK_WEBRTC_PEER_ADDRESS`，自动启用最高 1080p60 的 WAN 策略。
 其他路由可用 `ZJDESK_SHARE_WAN=1` 显式启用；受限链路可用 `ZJDESK_SHARE_LOW_BANDWIDTH=1` 优先选择原 540p15 / 800 kbps 策略。`ZJDESK_WEBRTC_MAX_BITRATE` 可覆盖 GCC 上限（128000～40000000 bit/s），编码仍受当前画质档位约束。
 显式指定服务时，Windows 启动可传入 `-ServerUrl 'ws://100.87.60.58:8765'`。
 媒体 ICE host 候选不限制局域网网段，能够使用 Tailscale 虚拟网卡地址，无需把 IP 写入代码。
@@ -228,6 +228,20 @@ Linux 等待本地批准仍为 30 秒，拒绝、撤销和断开仍立即清理�
 Tailscale 的 direct / relay 路径独立于界面显示的媒体 TCP / UDP；DERP 中继可能增加延迟并限制实际速度。
 2026-11-08 在当前 direct 路径完成双向桌面帧、原生移动与点击验证，详情见 [跨网验证](docs/validation-crossnet-20261108.md)。
 此前 DERP 中继链路验收未通过，记录见 [历史验证](docs/validation.md)；本轮没有复测中继，也未实现脱离 Tailscale 的公网 NAT 穿透或 TURN。
+
+### 用 Android 控制 Windows 或 Linux
+
+1. 在新版 ZJdesk 首次连接页或工作台的网络连接区域选择「允许 Android 连接」，记下 9 位校验码。
+2. 在 Android 8.0 或更新版本安装 APK。选择 `ZG（Windows）` 或 `AS-24000470（Linux）`，输入对应电脑的校验码后点击「连接」。应用优先尝试局域网，信令不可用时自动尝试 Tailscale。跨网使用 Tailscale 时，手机和电脑须加入同一 Tailnet。预设端口为 8765。电脑地址或端口变化时，可以选择「手动输入」，填写桌面显示的地址和端口。
+3. 在桌面端批准请求后，手机进入沉浸式全屏操作页。画面按比例显示，横屏可利用更多屏幕。单指点击或拖动，双指张开放大、捏合缩小，同向上下滑动触发远程滚轮。点「右键」后轻触画面即可右击，点「键盘」直接弹出手机软键盘。屏幕流最高 1080p60，实际帧率随链路自适应。
+
+手机会填入该电脑上次输入的 9 位校验码。点输入框右侧下拉按钮可选最近 10 条记录。电脑显示新校验码时，请在手机上输入新码。可在电脑「设置 → 远程控制」取消勾选「Android 连接需要二次确认」，以后通过当前校验码配对的 Android 请求将自动获得控制权限。
+
+Android 显示首帧后才启用键鼠。画面约 3 秒未更新时暂停输入，画面恢复后可继续操作。持续约 12 秒未更新时自动尝试重新连接一次，重新连接遵循电脑当前的审批设置。
+
+Android 客户端提供屏幕、鼠标、键盘及英文数字输入。Linux 被控端使用 X11。自动选择适用于建立信令连接，画面和键鼠走 WebRTC 选出的可达路径。关闭桌面 Android 模式会结束连接。
+
+构建测试 APK 使用 JDK 17、Gradle 8.9 和 Android SDK 34，在仓库根目录运行 `gradle -p android assembleDebug`。APK 在 `android/build/outputs/apk/debug/`。
 
 ## Ubuntu 22.04
 
