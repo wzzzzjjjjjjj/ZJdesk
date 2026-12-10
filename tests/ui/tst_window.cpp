@@ -1078,6 +1078,48 @@ private slots:
         QVERIFY(window.mobileHostStatus_->isHidden());
     }
 
+    void androidHostKeepsFixedCodeAcrossRestarts()
+    {
+        QSettings network(QSettings::IniFormat, QSettings::UserScope, "ZJdesk", "network");
+        QSettings preferences(QSettings::IniFormat, QSettings::UserScope, "ZJdesk", "remote-control");
+        network.clear();
+        preferences.clear();
+        const auto cleanup = qScopeGuard([&] { network.clear(); preferences.clear(); });
+        QTemporaryDir registry;
+        QVERIFY(registry.isValid());
+        const auto registryFile = registry.filePath("remote-codes.ini");
+        quint16 port = 0;
+        QString originalCode;
+        for (int launch = 0; launch < 2; ++launch)
+        {
+            zjdesk::RoomServer server(nullptr, registryFile);
+            QVERIFY(server.listen(QHostAddress::LocalHost, port));
+            port = server.port();
+            MainWindow window(QStringLiteral("ws://127.0.0.1:%1").arg(port), {}, "Android test");
+            window.enableNetworkSetup();
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            window.findChild<QPushButton *>("settingsButton")->click();
+            auto *policy = window.findChild<QComboBox *>("remoteCodePolicy");
+            QVERIFY(policy && policy->isVisible());
+            QVERIFY(window.findChild<QLabel *>("remoteCodePolicyLabel")->isVisible());
+            if (launch == 0) policy->setCurrentIndex(policy->findData("never"));
+            QCOMPARE(policy->currentData().toString(), QStringLiteral("never"));
+            window.findChild<QDialog *>("meetingSettings")->close();
+
+            window.showPeerSetup(true);
+            auto *start = window.findChild<QPushButton *>("startMobileHost");
+            QVERIFY(start && start->isVisible());
+            start->click();
+            QTRY_COMPARE(window.session_.state(), zjdesk::SessionCoordinator::State::WaitingForPeer);
+            const auto code = window.session_.remoteCode();
+            QCOMPARE(code.size(), 9);
+            QVERIFY(window.mobileHostStatus_->text().contains(code));
+            if (launch == 0) originalCode = code;
+            QCOMPARE(code, originalCode);
+        }
+    }
+
     void ipv4EntryPreservesSavedAlias()
     {
         QWidget panel;

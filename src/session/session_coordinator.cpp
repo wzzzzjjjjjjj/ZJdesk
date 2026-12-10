@@ -345,10 +345,10 @@ SessionCoordinator::SessionCoordinator(QObject *parent) : QObject(parent)
             changeState(State::Joining, remotePeerAddress_.isEmpty() ? QStringLiteral("正在获取本机校验码") : QStringLiteral("正在注册远程控制服务"));
             QJsonObject registration{{"name", name_}};
             if (!remotePeerAddress_.isEmpty()) registration.insert("peerAddress", remotePeerAddress_);
-            registeredRemoteCodePolicy_ = mobileHost_ ? QStringLiteral("startup") : remoteCodePolicy_;
+            registeredRemoteCodePolicy_ = remotePeerAddress_.isEmpty() ? remoteCodePolicy_ : QStringLiteral("startup");
             if (registeredRemoteCodePolicy_ != "startup")
             {
-                registration.insert("codePolicy", remoteCodePolicy_);
+                registration.insert("codePolicy", registeredRemoteCodePolicy_);
                 registration.insert("identity", remoteIdentity_);
             }
             if (!signaling_.send({"register_remote", registration}))

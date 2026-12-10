@@ -1545,10 +1545,6 @@ void MainWindow::enableNetworkSetup()
     }
     remoteHistory_->hide();
     findChild<QLabel *>("remoteCodeFieldLabel")->hide();
-    findChild<QComboBox *>("remoteCodePolicy")->hide();
-    findChild<QWidget *>("remoteCodePolicyLabel")->hide();
-    findChild<QLabel *>("remoteCodePolicyError")->hide();
-    session_.setRemoteCodePolicy("startup", {});
     networkSetup_.startLocalServer(QUrl(serverEdit_->text()).port(8765));
     // IP 验证与发起远控分为两个独立操作。
     if (connectionLayout_ && networkColumn_)
