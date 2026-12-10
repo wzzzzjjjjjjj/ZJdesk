@@ -4,7 +4,7 @@
 定位 Android 后台模拟器的远控停帧并验证画面和键鼠恢复。
 
 ## Next Step
-新版 APK 已交付。Linux 到宿主 GPU 模拟器的 Tailscale 直连达到平均 59.83 fps。Windows 跨设备与实体手机尚无验收结果。
+新版 APK 已交付。Linux 到宿主 GPU 模拟器的 Tailscale 直连复测平均显示 58.30 fps，最低 45.76 fps，持续 60 fps 仍未达标。Windows 跨设备与实体手机尚无验收结果。
 
 ## Current Phase
 Phase 5
