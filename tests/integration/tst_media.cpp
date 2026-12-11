@@ -671,6 +671,44 @@ private slots:
         receiver.stop(10);
     }
 
+    void wanStalledFeedbackChangesDecodedFrameSize()
+    {
+        QVERIFY(zjdesk::MediaEnvironment::inspect().ready);
+        const auto oldCap = qgetenv("ZJDESK_WEBRTC_MAX_BITRATE");
+        const auto restore = qScopeGuard([&] {
+            if (oldCap.isNull()) qunsetenv("ZJDESK_WEBRTC_MAX_BITRATE");
+            else qputenv("ZJDESK_WEBRTC_MAX_BITRATE", oldCap);
+        });
+        qputenv("ZJDESK_WEBRTC_MAX_BITRATE", "128000");
+        zjdesk::ScreenShare sender, receiver;
+        QSignalSpy decisions(&sender, &zjdesk::ScreenShare::profileChanged);
+        QSize decoded;
+        QObject callbacks;
+        connect(&receiver, &zjdesk::ScreenShare::frameReady, &callbacks,
+            [&](quint64, const QImage &frame) { decoded = frame.size(); });
+        connect(&sender, &zjdesk::ScreenShare::negotiationReady, &receiver,
+            [&](quint64, const QString &type, const QJsonObject &message) { receiver.negotiate(type, message, 9); });
+        connect(&receiver, &zjdesk::ScreenShare::negotiationReady, &sender,
+            [&](quint64, const QString &type, const QJsonObject &message) {
+                if (type != "share" || message.value("action") != "stats")
+                    sender.negotiate(type, message, 7);
+            });
+        receiver.start(false, {}, 9);
+        sender.start(true, "test-hd", 7, 0, 60, true);
+        QTRY_COMPARE_WITH_TIMEOUT(decoded, QSize(1920, 1080), 15000);
+        const QJsonObject stalled{{"action", "stats"}, {"revision", 1}, {"fps", 0},
+            {"packetsReceived", 238}, {"packetsLost", 1051}};
+        sender.negotiate("share", stalled, 7);
+        sender.negotiate("share", stalled, 7);
+        QTRY_VERIFY_WITH_TIMEOUT(!decisions.isEmpty(), 3000);
+        const auto decision = decisions.first().at(1).toJsonObject();
+        QCOMPARE(decision.value("reason").toString(), QString("wan-receiver-stalled"));
+        QCOMPARE(decision.value("targetFps").toInt(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(decoded, QSize(640, 360), 15000);
+        sender.stop(8);
+        receiver.stop(10);
+    }
+
     void gccCapConstrainsNegotiatedPacerAndEncoder()
     {
         QVERIFY(zjdesk::MediaEnvironment::inspect().ready);

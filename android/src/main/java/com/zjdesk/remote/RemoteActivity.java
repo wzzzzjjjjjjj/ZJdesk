@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Editable;
@@ -23,6 +24,7 @@ import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -82,6 +84,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private boolean restoringCode;
     private TextView connectionStatus, quality, pictureStatus;
     private TextureView video;
+    private RemoteKeyboard remoteKeyboard;
+    private boolean remoteImeVisible;
     private AlertDialog keyboardDialog;
     private boolean connected, controlling, rightClick, pressed;
     private volatile int videoWidth, videoHeight;
@@ -256,6 +260,22 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         operationPage.addView(video, new FrameLayout.LayoutParams(-1, -1));
         video.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> layoutVideo());
 
+        remoteKeyboard = new RemoteKeyboard(this, this::sendText, this::tapAndroidKey);
+        operationPage.addView(remoteKeyboard, new FrameLayout.LayoutParams(dp(1), dp(1), Gravity.BOTTOM));
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                boolean visible = insets.isVisible(WindowInsets.Type.ime());
+                if (remoteKeyboard.hasFocus()) {
+                    if (remoteImeVisible && !visible) closeRemoteKeyboard();
+                    else {
+                        remoteImeVisible = visible;
+                        operationPage.setPadding(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom);
+                    }
+                }
+                return insets;
+            });
+        }
+
         LinearLayout controls = new LinearLayout(this);
         rightButton = floatingButton("右键", () -> {
             releasePointer();
@@ -265,6 +285,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         });
         controls.addView(rightButton);
         controls.addView(floatingButton("键盘", this::showTextInput));
+        controls.addView(floatingButton("功能键", this::showKeys));
         controls.addView(floatingButton("断开", () -> session.disconnect()));
         FrameLayout.LayoutParams toolsSize = new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
         toolsSize.setMargins(dp(8), dp(8), dp(8), dp(8));
@@ -549,6 +570,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
             releasePointer();
             for (int key : new HashSet<>(pressedKeys)) sendKey(key, false);
             gesture = Gesture.NONE;
+            closeRemoteKeyboard();
             if (keyboardDialog != null) keyboardDialog.dismiss();
         }
         boolean pageChanged = (operationPage.getVisibility() == View.VISIBLE) != showDesktop;
@@ -565,6 +587,9 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         if (pageChanged) {
             connectionPage.setVisibility(showDesktop ? View.GONE : View.VISIBLE);
             operationPage.setVisibility(showDesktop ? View.VISIBLE : View.GONE);
+            if (Build.VERSION.SDK_INT >= 30)
+                getWindow().setSoftInputMode(showDesktop ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                        : WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
             updateFullscreen();
         }
         pictureStatus.setText(showDesktop && !controlling ? message : "");
@@ -572,6 +597,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         if (showDesktop) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         } else if (pageChanged || !connected) {
+            closeRemoteKeyboard();
             if (keyboardDialog != null) keyboardDialog.dismiss();
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             renderer.clearImage();
@@ -605,7 +631,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     }
 
     @Override public void onBackPressed() {
-        if (connected) session.disconnect();
+        if (remoteKeyboard.hasFocus()) closeRemoteKeyboard();
+        else if (connected) session.disconnect();
         else super.onBackPressed();
     }
 
@@ -809,7 +836,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     }
 
     private void showKeys() {
-        if (!controlling) return;
+        if (!controlling || keyboardDialog != null) return;
+        closeRemoteKeyboard();
         String[] labels = {"Esc", "Tab", "Enter", "Backspace", "Delete", "←", "↑", "→", "↓", "Ctrl+C", "Ctrl+V"};
         int[] keys = {0, 1, 4, 3, 7, 18, 19, 20, 21};
         keyboardDialog = new AlertDialog.Builder(this).setTitle("功能键").setItems(labels, (dialog, index) -> {
@@ -831,50 +859,37 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private void showTextInput() {
         if (!controlling || keyboardDialog != null) return;
         releasePointer();
-        if (!controlling) return;
-        EditText entry = new EditText(this);
-        entry.setSingleLine();
-        entry.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        entry.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        entry.setHint("英文、数字或标点");
-        entry.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
-        FrameLayout input = new FrameLayout(this);
-        input.setPadding(dp(24), 0, dp(24), 0);
-        input.addView(entry, new FrameLayout.LayoutParams(-1, -2));
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("远程键盘")
-                .setView(input).setNegativeButton("取消", null)
-                .setNeutralButton("功能键", (ignored, button) -> entry.post(this::showKeys))
-                .setPositiveButton("发送", null).create();
-        Runnable send = () -> {
-            if (!controlling || entry.length() == 0) return;
-            String value = entry.getText().toString();
-            KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-                    .getEvents(value.toCharArray());
-            if (events == null || !value.chars().allMatch(c -> c >= 32 && c <= 126)) {
-                entry.setError("请输入英文、数字或半角标点");
-                return;
-            }
-            for (KeyEvent event : events) {
-                if (!controlling) break;
-                sendKey(qtKey(event), event.getAction() == KeyEvent.ACTION_DOWN);
-            }
-            dialog.dismiss();
-        };
-        entry.setOnEditorActionListener((view, action, event) -> {
-            if (action != EditorInfo.IME_ACTION_SEND) return false;
-            send.run();
-            return true;
+        for (int key : new HashSet<>(pressedKeys)) sendKey(key, false);
+        boolean opening = !remoteKeyboard.hasFocus();
+        remoteKeyboard.setVisibility(View.VISIBLE);
+        remoteKeyboard.requestFocus();
+        remoteKeyboard.post(() -> {
+            if (!controlling || !remoteKeyboard.hasFocus()) return;
+            InputMethodManager ime = getSystemService(InputMethodManager.class);
+            if (opening) ime.restartInput(remoteKeyboard);
+            ime.showSoftInput(remoteKeyboard, InputMethodManager.SHOW_IMPLICIT);
         });
-        dialog.setOnShowListener(ignored -> {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> send.run());
-            entry.post(() -> {
-                if (dialog.isShowing())
-                    getSystemService(InputMethodManager.class).showSoftInput(entry, InputMethodManager.SHOW_IMPLICIT);
-            });
-        });
-        entry.requestFocus();
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        showKeyboardDialog(dialog);
+    }
+
+    private void closeRemoteKeyboard() {
+        if (remoteKeyboard.getVisibility() != View.VISIBLE) return;
+        remoteImeVisible = false;
+        remoteKeyboard.setVisibility(View.INVISIBLE);
+        operationPage.setPadding(0, 0, 0, 0);
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(remoteKeyboard.getWindowToken(), 0);
+    }
+
+    private void sendText(String text) {
+        if (!controlling || !text.chars().allMatch(c -> c >= 32 && c <= 126)) return;
+        KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+        if (events == null) return;
+        for (KeyEvent event : events) sendKey(qtKey(event), event.getAction() == KeyEvent.ACTION_DOWN);
+    }
+
+    private void tapAndroidKey(int code) {
+        int key = qtKey(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+        sendKey(key, true);
+        sendKey(key, false);
     }
 
     private void showKeyboardDialog(AlertDialog dialog) {
@@ -936,6 +951,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     }
 
     @Override protected void onPause() {
+        closeRemoteKeyboard();
         releasePointer();
         for (int key : new HashSet<>(pressedKeys)) sendKey(key, false);
         super.onPause();

@@ -588,6 +588,42 @@ private slots:
         QCOMPARE(portrait.profile().size, QSize(606, 1080));
     }
 
+    void wanStallNeedsTwoFreshReportsAndRecoversAfterSustainedHeadroom()
+    {
+        using Quality = zjdesk::ShareQuality;
+        Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        QVERIFY(!quality.observeWanFeedback(3200000, 0, true));
+        QVERIFY(!quality.observeWanFeedback(102400, 0, true));
+        QVERIFY(!quality.observeWanFeedback(102400, -1, true));
+        QVERIFY(!quality.observeWanFeedback(102400, 0, true));
+        QVERIFY(!quality.observeWanFeedback(102400, 0, false)); // Previous feedback expired.
+        QCOMPARE(quality.profile().fps, 60);
+        QVERIFY(quality.observeWanFeedback(102400, 0.9, true));
+        QCOMPARE(quality.profile().size, QSize(640, 360));
+        QCOMPARE(quality.profile().fps, 5);
+        for (int i = 0; i < 30; ++i)
+        {
+            QVERIFY(!quality.observeWanFeedback(102400, 5, true));
+            QVERIFY(!quality.observeBacklog(350, 5));
+            QVERIFY(!quality.observe(5, 5));
+        }
+        QVERIFY(!quality.observeWanFeedback(800000, 5, true));
+        QVERIFY(!quality.observeWanFeedback(800000, 0, true));
+        for (int i = 0; i < 15; ++i) QVERIFY(!quality.observe(5, -1));
+        for (int i = 0; i < 3; ++i) quality.observeWanFeedback(800000, 5, true);
+        for (int i = 0; i < 14; ++i) QVERIFY(!quality.observe(5, 5));
+        QVERIFY(quality.observe(5, 5));
+        QCOMPARE(quality.profile().size, QSize(640, 360));
+        QCOMPARE(quality.profile().fps, 10);
+        for (int i = 0; i < 900; ++i) quality.observe(60, 60);
+        QCOMPARE(quality.profile().size, QSize(1920, 1080));
+        QCOMPARE(quality.profile().fps, 60);
+
+        Quality local(QSize(1920, 1080));
+        for (int i = 0; i < 4; ++i) QVERIFY(!local.observeWanFeedback(102400, 0, true));
+        QCOMPARE(local.profile().fps, 60);
+    }
+
     void wideAreaBudgetStartsConservativelyAndHonorsExplicitCap()
     {
         const auto budget = zjdesk::CongestionBudget::fromMaximum({}, 4147200, true);

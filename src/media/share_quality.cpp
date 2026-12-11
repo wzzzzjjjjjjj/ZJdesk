@@ -9,7 +9,7 @@ int ShareQuality::compatibleMaximumFps(int sourceFps, int receiverFps)
 }
 
 ShareQuality::ShareQuality(const QSize &nativeSize, int maximumFps, int minimumFps, Mode mode)
-    : temporaryDrainCeiling_(mode == Mode::WideArea)
+    : wideArea_(mode == Mode::WideArea)
 {
     auto native = nativeSize.isEmpty() ? QSize(1920, 1080) : nativeSize;
     maximumFps = maximumFps > 0 ? qBound(5, maximumFps, 240) : 60;
@@ -58,8 +58,40 @@ ShareQuality::ShareQuality(const QSize &nativeSize, int maximumFps, int minimumF
     }
 }
 
+bool ShareQuality::observeWanFeedback(int encoderBudget, double receivedFps, bool previousFeedbackFresh)
+{
+    if (!wideArea_)
+        return false;
+    if (holdingStallProfile_)
+    {
+        // Resume normal recovery only when both the budget and receiver have recovered.
+        const bool recovering = encoderBudget >= 512000 && receivedFps >= profile().fps * 0.85;
+        stableWindows_ = recovering ? (previousFeedbackFresh ? stableWindows_ + 1 : 1) : 0;
+        if (stableWindows_ >= 3)
+        {
+            holdingStallProfile_ = false;
+            stableWindows_ = 0;
+        }
+        return false;
+    }
+    const bool stalled = encoderBudget > 0 && encoderBudget <= 160000 && receivedFps >= 0 && receivedFps <= 1;
+    stalledReports_ = stalled ? (previousFeedbackFresh ? stalledReports_ + 1 : 1) : 0;
+    if (stalledReports_ < 2)
+        return false;
+
+    const int previous = index_;
+    index_ = profiles_.size() - 1; // Smallest source-proportional size at 5 fps.
+    holdingStallProfile_ = true;
+    draining_ = false;
+    drainCeilingFps_ = 0;
+    stalledReports_ = slowWindows_ = stableWindows_ = 0;
+    return index_ != previous;
+}
+
 bool ShareQuality::observe(double encodedFps, double receivedFps)
 {
+    if (holdingStallProfile_)
+        return false;
     const int fps = profile().fps;
     const double actual = receivedFps < 0 ? encodedFps : qMin(encodedFps, receivedFps);
     const bool starved = actual < fps * 0.85;
@@ -78,7 +110,9 @@ bool ShareQuality::observe(double encodedFps, double receivedFps)
     if (slowWindows_ >= (encoderStarved ? 2 : 4) && index_ + 1 < profiles_.size())
         ++index_;
     else if (stableWindows_ >= 15 && index_ > 0)
-        index_ = higherResolution >= 0 ? higherResolution : index_ - 1;
+        // On the lowest WAN rungs, restore motion before increasing pixel count.
+        index_ = higherResolution >= 0 && !(wideArea_ && fps < MinimumFps)
+            ? higherResolution : index_ - 1;
     else
         return false;
     clampFpsLimit();
@@ -90,7 +124,7 @@ bool ShareQuality::observe(double encodedFps, double receivedFps)
 
 bool ShareQuality::observeBacklog(double backlogMs, double receiverFps)
 {
-    if (!(backlogMs >= 0))
+    if (holdingStallProfile_ || !(backlogMs >= 0))
         return false;
     if (!(backlogMs >= (draining_ ? ReleaseBacklogMs : DrainBacklogMs)))
     {
@@ -100,7 +134,7 @@ bool ShareQuality::observeBacklog(double backlogMs, double receiverFps)
         draining_ = false;
         const int previous = index_;
         index_ = rungForFps(drainCeilingFps_ > 0 ? drainCeilingFps_ : profile().fps);
-        if (temporaryDrainCeiling_)
+        if (wideArea_)
             drainCeilingFps_ = 0;
         clampFpsLimit();
         slowWindows_ = stableWindows_ = 0;
@@ -108,11 +142,11 @@ bool ShareQuality::observeBacklog(double backlogMs, double receiverFps)
     }
     // 单次跨网抖动时的接收帧率只用于本次排水。排水期间的帧率受主动降速影响，
     // 不能再拿来计算接收能力。
-    if (!draining_ && (temporaryDrainCeiling_ || receiverFps >= MinimumFps))
+    if (!draining_ && (wideArea_ || receiverFps >= MinimumFps))
     {
         drainCeilingFps_ = receiverFps >= MinimumFps
             ? qMax(MinimumFps, int(receiverFps * 0.9)) : profile().fps;
-        if (temporaryDrainCeiling_)
+        if (wideArea_)
             drainCeilingFps_ = qMin(drainCeilingFps_, profile().fps);
         else
             maximumFpsLimit_ = maximumFpsLimit_ > 0 ? qMin(maximumFpsLimit_, drainCeilingFps_) : drainCeilingFps_;

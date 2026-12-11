@@ -1,0 +1,1 @@
+Before the change the isolated sender/receiver regression failed to change profile. After the change Windows Release passed all seven non-GUI CTest groups and the loopback receiver decoded 640x360 after the forced 128 kbps GCC cap and injected stalled feedback. Deployment completed. Physical WAN retest pending.

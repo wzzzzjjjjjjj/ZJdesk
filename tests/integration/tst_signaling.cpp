@@ -79,6 +79,55 @@ private slots:
         QTRY_COMPARE(reason, QString("disconnected"));
     }
 
+    void androidDiagnosticsRelayOnlyFromControllerInCurrentRemoteRoom()
+    {
+        zjdesk::RoomServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const QUrl url(QString("ws://127.0.0.1:%1").arg(server.port()));
+        zjdesk::SignalingClient phone, host;
+        QJsonObject paired, lastReport;
+        QString hostCode;
+        int hostReports = 0, phoneReports = 0, phoneErrors = 0;
+        connect(&host, &zjdesk::SignalingClient::messageReceived, this,
+            [&](const zjdesk::protocol::Message &message) {
+                if (message.type == "remote_registered") hostCode = message.payload.value("code").toString();
+                if (message.type == "android_diagnostics") { ++hostReports; lastReport = message.payload; }
+            });
+        connect(&phone, &zjdesk::SignalingClient::messageReceived, this,
+            [&](const zjdesk::protocol::Message &message) {
+                if (message.type == "remote_paired") paired = message.payload;
+                if (message.type == "android_diagnostics") ++phoneReports;
+                if (message.type == "error") ++phoneErrors;
+            });
+        int connected = 0;
+        connect(&phone, &zjdesk::SignalingClient::connected, this, [&] { ++connected; });
+        connect(&host, &zjdesk::SignalingClient::connected, this, [&] { ++connected; });
+        phone.open(url);
+        host.open(url);
+        QTRY_COMPARE(connected, 2);
+        QVERIFY(host.send({"register_remote", {{"name", "Desktop"}}}));
+        QVERIFY(phone.send({"register_remote", {{"name", "Android"}}}));
+        QTRY_VERIFY(!hostCode.isEmpty());
+        QVERIFY(phone.send({"connect_remote", {{"code", hostCode}}}));
+        QTRY_VERIFY(paired.value("androidDiagnostics").toBool());
+        const auto room = paired.value("roomId");
+        const auto peer = paired.value("peerId");
+        QVERIFY(!room.toString().isEmpty());
+        QVERIFY(!peer.toString().isEmpty());
+
+        QVERIFY(host.send({"android_diagnostics", {{"roomId", room}, {"event", "sample"}}}));
+        QVERIFY(phone.send({"android_diagnostics", {{"roomId", "old-room"}, {"event", "sample"}}}));
+        QVERIFY(phone.send({"android_diagnostics", {{"roomId", room}, {"event", QString(2048, QChar('x'))}}}));
+        QVERIFY(phone.send({"android_diagnostics", {{"roomId", room}, {"streamId", "desktop1"},
+            {"event", "stall"}, {"fromPeerId", "forged"}, {"stats", QJsonObject{{"presentedFps", 0}}}}}));
+        QTRY_COMPARE(hostReports, 1);
+        QCOMPARE(lastReport.value("event").toString(), QString("stall"));
+        QCOMPARE(lastReport.value("fromPeerId"), peer);
+        QCOMPARE(lastReport.value("stats").toObject().value("presentedFps").toInt(-1), 0);
+        QCOMPARE(phoneReports, 0);
+        QCOMPARE(phoneErrors, 0);
+    }
+
     void meetingAnnotationsBroadcastValidateAndReplay()
     {
         zjdesk::RoomServer server;

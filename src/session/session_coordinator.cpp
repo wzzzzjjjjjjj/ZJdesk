@@ -1736,6 +1736,38 @@ void SessionCoordinator::receive(const protocol::Message &message)
         changeState(State::WaitingForPeer, QStringLiteral("对方已离开，等待另一位成员"));
         emit membersChanged();
     }
+    else if (message.type == "android_diagnostics" && state_ == State::PeerAvailable && mobileHost_)
+    {
+        const auto &payload = message.payload;
+        if (peerId_.isEmpty() || payload.value("fromPeerId").toString() != peerId_
+            || payload.value("roomId").toString() != roomId_ || streamId_.isEmpty()
+            || payload.value("streamId").toString() != streamId_ || receivingScreen_)
+            return;
+        const auto event = payload.value("event").toString();
+        static const QStringList events{"media_start", "ice", "connection", "grant", "first_frame",
+            "sample", "stall", "recovered", "reconnect", "ended"};
+        if (!events.contains(event)) return;
+
+        QJsonObject entry{{"event", event}, {"streamId", streamId_}};
+        for (const auto &key : {"elapsedMs", "pictureAgeMs", "statsAgeMs", "revision"})
+            if (payload.value(key).isDouble()) entry.insert(key, payload.value(key));
+        static const QStringList states{"NEW", "CHECKING", "CONNECTING", "CONNECTED", "COMPLETED",
+            "DISCONNECTED", "FAILED", "CLOSED"};
+        for (const auto &key : {"iceState", "connectionState"})
+            if (states.contains(payload.value(key).toString())) entry.insert(key, payload.value(key));
+
+        const auto stats = payload.value("stats").toObject();
+        QJsonObject metrics;
+        for (const auto &key : {"width", "height", "decodedFps", "presentedFps", "framesReceived",
+                "framesDecoded", "framesDropped", "framesPresented", "keyFramesDecoded", "packetsReceived",
+                "packetsLost", "bytesReceived", "jitterMs", "roundTripTimeMs"})
+            if (stats.value(key).isDouble()) metrics.insert(key, stats.value(key));
+        static const QStringList candidates{"host", "srflx", "prflx", "relay"};
+        for (const auto &key : {"localCandidateType", "remoteCandidateType"})
+            if (candidates.contains(stats.value(key).toString())) metrics.insert(key, stats.value(key));
+        if (!metrics.isEmpty()) entry.insert("stats", metrics);
+        events_.append("android-remote", QString::fromUtf8(QJsonDocument(entry).toJson(QJsonDocument::Compact)));
+    }
     else if (protocol::isRelayType(message.type) && state_ == State::PeerAvailable)
     {
         // Do not accept an event from an old peer after a room membership change.

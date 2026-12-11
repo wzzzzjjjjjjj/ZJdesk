@@ -1,6 +1,7 @@
 #include "room_server.h"
 #include "protocol/annotation.h"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QRandomGenerator>
 #include <QUuid>
 #include <QWebSocket>
@@ -466,6 +467,7 @@ void RoomServer::receive(QWebSocket *socket, const QString &text)
             auto *other = member == socket ? target : socket;
             send(member, {"remote_paired", {{"roomId", room}, {"roomType", "assistance"},
                 {"peerId", peers_[member].id}, {"controller", member == socket},
+                {"androidDiagnostics", true},
                 {"peers", QJsonArray{QJsonObject{{"peerId", peers_[other].id}, {"name", peers_[other].name},
                     {"code", peers_[other].remoteCode}}}}}});
         }
@@ -529,6 +531,21 @@ void RoomServer::receive(QWebSocket *socket, const QString &text)
     {
         leave(socket);
         send(socket, {"left", {}});
+        return;
+    }
+    if (message->type == "android_diagnostics")
+    {
+        const auto &peer = peers_[socket];
+        const auto &room = peer.room;
+        const auto &payload = message->payload;
+        if (room != QStringLiteral("remote") + QChar(0x1f) + payload.value("roomId").toString()
+            || QJsonDocument(payload).toJson(QJsonDocument::Compact).size() > 2048)
+            return;
+        const auto members = rooms_.value(room);
+        if (members.size() != 2 || members.first() != socket) return;
+        auto diagnostic = payload;
+        diagnostic.insert("fromPeerId", peer.id);
+        send(members.last(), {"android_diagnostics", diagnostic});
         return;
     }
     if (protocol::isRelayType(message->type))

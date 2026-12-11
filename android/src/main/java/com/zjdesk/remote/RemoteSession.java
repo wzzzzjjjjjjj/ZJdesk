@@ -46,6 +46,7 @@ final class RemoteSession {
     private static final long SIGNALING_TIMEOUT_MS = 15000;
     private static final long PICTURE_STALL_MS = 3000;
     private static final long PICTURE_RECONNECT_MS = 12000;
+    private static final long DIAGNOSTICS_INTERVAL_MS = 5000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OkHttpClient http = new OkHttpClient.Builder()
             .pingInterval(15, TimeUnit.SECONDS).build();
@@ -68,7 +69,10 @@ final class RemoteSession {
     private String pairingCode, room, remoteId, requestId, stream, epoch;
     private boolean registered, remoteDescriptionSet, localDescriptionSent;
     private boolean pictureReady, pictureStalled, reconnectAttempted, waitingForRoomRelease;
-    private boolean inputFailurePending;
+    private boolean inputFailurePending, diagnosticsSupported;
+    private String iceState, connectionState;
+    private JSONObject diagnosticsStats;
+    private long mediaStartedAt, diagnosticsAt, diagnosticsSentAt, framesPresented, lastFramesPresented;
     private int revision;
     private long sequence, lastStatsAt, lastDecoded, statsMissingUntil, lastPictureAt;
 
@@ -178,6 +182,7 @@ final class RemoteSession {
                 if (room != null || !data.optBoolean("controller")) return;
                 room = data.getString("roomId");
                 remoteId = data.getJSONArray("peers").getJSONObject(0).getString("peerId");
+                diagnosticsSupported = data.optBoolean("androidDiagnostics");
                 send("control", json("action", "capabilities", "control", false, "maximumFps", 60));
                 return;
             case "remote_ready":
@@ -256,9 +261,17 @@ final class RemoteSession {
         settings.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
         settings.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
         String current = stream;
+        mediaStartedAt = SystemClock.elapsedRealtime();
+        sendDiagnostics("media_start");
         peer = factory.createPeerConnection(settings, new PeerConnection.Observer() {
             @Override public void onSignalingChange(PeerConnection.SignalingState state) {}
-            @Override public void onIceConnectionChange(PeerConnection.IceConnectionState state) {}
+            @Override public void onIceConnectionChange(PeerConnection.IceConnectionState state) {
+                main.post(() -> {
+                    if (!current.equals(stream)) return;
+                    iceState = state.name();
+                    sendDiagnostics("ice");
+                });
+            }
             @Override public void onIceConnectionReceivingChange(boolean receiving) {}
             @Override public void onIceGatheringChange(PeerConnection.IceGatheringState state) {}
             @Override public void onIceCandidatesRemoved(IceCandidate[] candidates) {}
@@ -267,10 +280,13 @@ final class RemoteSession {
             @Override public void onRenegotiationNeeded() {}
 
             @Override public void onConnectionChange(PeerConnection.PeerConnectionState state) {
-                if (state == PeerConnection.PeerConnectionState.FAILED)
-                    main.post(() -> {
-                        if (current.equals(stream)) finish("媒体连接失败，请确认电脑与手机网络互通");
-                    });
+                main.post(() -> {
+                    if (!current.equals(stream)) return;
+                    connectionState = state.name();
+                    sendDiagnostics("connection");
+                    if (state == PeerConnection.PeerConnectionState.FAILED)
+                        finish("媒体连接失败，请确认电脑与手机网络互通");
+                });
             }
 
             @Override public void onIceCandidate(IceCandidate candidate) {
@@ -379,6 +395,7 @@ final class RemoteSession {
                             epoch = message.getString("epoch");
                             main.removeCallbacks(timeout);
                             lastPictureAt = SystemClock.elapsedRealtime();
+                            sendDiagnostics("grant");
                             listener.state("正在等待首帧画面…", true, true, false);
                             main.postDelayed(checkPicture, PICTURE_STALL_MS);
                         }
@@ -417,8 +434,13 @@ final class RemoteSession {
 
     void picturePresented() {
         if (epoch == null) return;
-        lastPictureAt = SystemClock.elapsedRealtime();
+        long now = SystemClock.elapsedRealtime();
+        long previousPictureAt = lastPictureAt;
+        lastPictureAt = now;
+        ++framesPresented;
         if (!pictureReady) {
+            if (framesPresented == 1) sendDiagnostics("first_frame", now - previousPictureAt);
+            else if (pictureStalled) sendDiagnostics("recovered", now - previousPictureAt);
             pictureReady = true;
             pictureStalled = false;
             listener.state("正在控制电脑", true, true, true);
@@ -433,6 +455,7 @@ final class RemoteSession {
                 finish("重新连接后仍收不到画面，请检查电脑共享和网络后再连接");
                 return;
             }
+            sendDiagnostics("reconnect");
             reconnectAttempted = true;
             waitingForRoomRelease = true;
             // Wait for the server to release the old room before pairing again.
@@ -445,6 +468,7 @@ final class RemoteSession {
         if (age >= PICTURE_STALL_MS && !pictureStalled) {
             pictureStalled = true;
             pictureReady = false;
+            sendDiagnostics("stall");
             listener.state("画面已暂停，正在等待恢复…", true, true, false);
         }
         main.postDelayed(checkPicture, 1000);
@@ -460,28 +484,93 @@ final class RemoteSession {
         if (active == null) return;
         active.getStats(report -> main.post(() -> {
             if (peer != active) return;
-            for (RTCStats stats : report.getStatsMap().values()) {
+            long now = SystemClock.elapsedRealtime();
+            Map<String, Object> videoFields = Collections.emptyMap();
+            double decodedFps = -1;
+            Map<String, RTCStats> reportStats = report.getStatsMap();
+            for (RTCStats stats : reportStats.values()) {
                 Map<String, Object> fields = stats.getMembers();
                 if (!"inbound-rtp".equals(stats.getType()) || !"video".equals(fields.get("kind"))) continue;
+                videoFields = fields;
                 long decoded = number(fields, "framesDecoded", 0);
-                long now = SystemClock.elapsedRealtime();
                 long elapsed = now - lastStatsAt;
                 long received = number(fields, "packetsReceived", -1);
                 long lost = number(fields, "packetsLost", -1);
                 if (lastStatsAt > 0 && elapsed > 0 && decoded >= lastDecoded) {
-                    double fps = Math.min(240, (decoded - lastDecoded) * 1000.0 / elapsed);
+                    decodedFps = Math.min(240, (decoded - lastDecoded) * 1000.0 / elapsed);
                     listener.statistics((int) number(fields, "frameWidth", 0),
-                            (int) number(fields, "frameHeight", 0), fps, received, lost);
+                            (int) number(fields, "frameHeight", 0), decodedFps, received, lost);
                     if (revision > 0 && now >= statsMissingUntil)
                         send("share", json("action", "stats", "streamId", stream, "revision", revision,
-                                "fps", fps, "packetsReceived", received, "packetsLost", lost));
+                                "fps", decodedFps, "packetsReceived", received, "packetsLost", lost));
                 }
                 lastDecoded = decoded;
                 lastStatsAt = now;
                 break;
             }
+            if (diagnosticsSupported) collectDiagnostics(reportStats, videoFields, now, decodedFps);
             main.postDelayed(collect, 1000);
         }));
+    }
+
+    private void collectDiagnostics(Map<String, RTCStats> report, Map<String, Object> fields,
+            long now, double decodedFps) {
+        JSONObject stats = json(
+                "width", fields.get("frameWidth"), "height", fields.get("frameHeight"),
+                "framesReceived", fields.get("framesReceived"), "framesDecoded", fields.get("framesDecoded"),
+                "framesDropped", fields.get("framesDropped"), "keyFramesDecoded", fields.get("keyFramesDecoded"),
+                "packetsReceived", fields.get("packetsReceived"), "packetsLost", fields.get("packetsLost"),
+                "bytesReceived", fields.get("bytesReceived"), "jitterMs", milliseconds(fields.get("jitter")),
+                "framesPresented", framesPresented,
+                "decodedFps", decodedFps >= 0 ? decodedFps : null,
+                "presentedFps", diagnosticsAt > 0 && now > diagnosticsAt
+                        ? (framesPresented - lastFramesPresented) * 1000.0 / (now - diagnosticsAt) : null);
+        RTCStats transport = report.get(fields.get("transportId"));
+        if (transport != null) {
+            RTCStats pair = report.get(transport.getMembers().get("selectedCandidatePairId"));
+            if (pair != null) {
+                Map<String, Object> pairFields = pair.getMembers();
+                addDiagnosticsPath(report, pairFields, stats);
+            }
+        }
+        diagnosticsStats = stats;
+        diagnosticsAt = now;
+        lastFramesPresented = framesPresented;
+        if (now - diagnosticsSentAt >= DIAGNOSTICS_INTERVAL_MS) {
+            diagnosticsSentAt = now;
+            sendDiagnostics("sample");
+        }
+    }
+
+    private static void addDiagnosticsPath(Map<String, RTCStats> report,
+            Map<String, Object> pair, JSONObject stats) {
+        RTCStats local = report.get(pair.get("localCandidateId"));
+        RTCStats remote = report.get(pair.get("remoteCandidateId"));
+        try {
+            stats.put("roundTripTimeMs", milliseconds(pair.get("currentRoundTripTime")));
+            if (local != null) stats.put("localCandidateType", local.getMembers().get("candidateType"));
+            if (remote != null) stats.put("remoteCandidateType", remote.getMembers().get("candidateType"));
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Double milliseconds(Object value) {
+        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) return null;
+        return number.doubleValue() * 1000.0;
+    }
+
+    private void sendDiagnostics(String event) {
+        sendDiagnostics(event, lastPictureAt == 0 ? null : SystemClock.elapsedRealtime() - lastPictureAt);
+    }
+
+    private void sendDiagnostics(String event, Long pictureAge) {
+        if (!diagnosticsSupported || stream == null) return;
+        long now = SystemClock.elapsedRealtime();
+        send("android_diagnostics", json("streamId", stream, "event", event, "revision", revision,
+                "elapsedMs", now - mediaStartedAt, "pictureAgeMs", pictureAge,
+                "statsAgeMs", diagnosticsAt == 0 ? null : now - diagnosticsAt,
+                "iceState", iceState, "connectionState", connectionState, "stats", diagnosticsStats));
     }
 
     private static long number(Map<String, Object> fields, String key, long fallback) {
@@ -507,6 +596,7 @@ final class RemoteSession {
     }
 
     private void finish(String reason) {
+        sendDiagnostics("ended");
         fallbackRequest = null;
         main.removeCallbacks(signalingTimeout);
         main.removeCallbacks(reconnectTimeout);
@@ -546,7 +636,10 @@ final class RemoteSession {
         localIce.clear();
         mediaIds = Collections.emptyList();
         room = remoteId = requestId = stream = null;
-        remoteDescriptionSet = localDescriptionSent = false;
+        remoteDescriptionSet = localDescriptionSent = diagnosticsSupported = false;
+        iceState = connectionState = null;
+        diagnosticsStats = null;
+        mediaStartedAt = diagnosticsAt = diagnosticsSentAt = framesPresented = lastFramesPresented = 0;
         revision = 0;
         sequence = lastStatsAt = lastDecoded = statsMissingUntil = lastPictureAt = 0;
     }

@@ -19,7 +19,7 @@ struct ShareProfile
 };
 
 // 尺寸优先：原分辨率内先降帧率，但帧率不低于 MinimumFps；只有到下限之后才缩小尺寸。
-// 每次只切换一档；编码端跟不上时连续两次测量即确认，接收端掉帧（链路抖动）则要求
+// 常规降档每次只切换一档；编码端跟不上时连续两次测量即确认，接收端掉帧（链路抖动）则要求
 // 连续四个统计窗口，避免一次传输停顿被当成长期能力不足而永久降档。
 class ShareQuality
 {
@@ -37,6 +37,7 @@ public:
         return result;
     }
     bool observe(double encodedFps, double receivedFps);
+    bool observeWanFeedback(int encoderBudget, double receivedFps, bool previousFeedbackFresh);
     bool observeNetwork(qint64 receivedPackets, qint64 lostPackets, double excessDelayMs = -1);
     // 接收端排队中的陈旧画面（相对基线的取帧偏移）超过阈值即进入排水：队列只有靠
     // "发送帧率低于接收端消费帧率"才会减少，接收侧丢弃 VP9 参考帧会破坏解码链。
@@ -61,7 +62,9 @@ private:
     int stableWindows_ = 0;
     bool draining_ = false;
     int drainCeilingFps_ = 0;
-    bool temporaryDrainCeiling_ = false;
+    bool wideArea_ = false;
+    int stalledReports_ = 0;
+    bool holdingStallProfile_ = false;
     int maximumFpsLimit_ = 0;
     int bitrateLimit_ = 0;
     int minimumBitrate_ = 2000000;

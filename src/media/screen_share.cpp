@@ -633,7 +633,8 @@ public:
             }
             else if (sender_ && action == "stats" && payload.value("revision").toInt() == revision_)
             {
-                peerFps_ = payload.value("fps").toDouble();
+                const bool previousFeedbackFresh = feedbackClock_.isValid() && feedbackClock_.elapsed() < 5000;
+                peerFps_ = payload.value("fps").toDouble(-1);
                 peerBacklogMs_ = payload.value("backlogMs").toDouble(-1);
                 feedbackClock_.restart();
                 if (quality_.observeNetwork(payload.value("packetsReceived").toInteger(-1),
@@ -652,14 +653,16 @@ public:
                 // and stable-window counting: waiting for those only lets the queue grow more.
                 if (automatic_)
                 {
+                    const bool emergency = quality_.observeWanFeedback(encoderBudget(),
+                        payload.value("packetsReceived").toInteger(-1) > 0 ? peerFps_ : -1, previousFeedbackFresh);
                     const bool wasDraining = quality_.draining();
                     const bool backlogChanged = quality_.observeBacklog(peerBacklogMs_, peerFps_);
                     const bool drainStateChanged = wasDraining != quality_.draining();
                     const double reportedMaximum = payload.value("maximumFps").toDouble(-1);
                     const bool limitChanged = reportedMaximum >= 5 && reportedMaximum <= 240
                         && reportedMaximum == int(reportedMaximum) && quality_.limitMaximumFps(int(reportedMaximum));
-                    if (backlogChanged || limitChanged || drainStateChanged)
-                        applyProfile(backlogChanged || drainStateChanged
+                    if (emergency || backlogChanged || limitChanged || drainStateChanged)
+                        applyProfile(emergency ? "wan-receiver-stalled" : backlogChanged || drainStateChanged
                                 ? (quality_.draining() ? "backlog-drain" : "backlog-recovered") : "receiver-limit",
                             lastEncodedFps_, peerFps_, peerBacklogMs_, reportedMaximum,
                             limitChanged && (backlogChanged || drainStateChanged));
@@ -1187,6 +1190,7 @@ private:
             {"previousWidth", previous.size.width()}, {"previousHeight", previous.size.height()},
             {"previousFps", previous.fps}, {"width", profile_.size.width()}, {"height", profile_.size.height()},
             {"targetFps", profile_.fps}, {"encodedFps", encodedFps}, {"receiveFps", receiveFps},
+            {"encoderBudget", encoderBudget()},
             {"backlogMs", backlogMs}, {"receiverMaximumFps", receiverMaximumFps},
             {"additionalLimitChange", additionalLimitChange}, {"transportExcessMs", transportExcessMs_},
             {"feedbackAgeMs", feedbackClock_.isValid() ? feedbackClock_.elapsed() : -1}});
