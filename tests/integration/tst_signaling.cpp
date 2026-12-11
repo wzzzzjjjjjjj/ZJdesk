@@ -46,6 +46,89 @@ private slots:
         QCOMPARE(error->payload.value("code").toString(), QString("invalid_network_info"));
     }
 
+    void androidDirectPairingTargetsOnlyAnEnabledHost()
+    {
+        zjdesk::RoomServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const QUrl url(QString("ws://127.0.0.1:%1").arg(server.port()));
+        zjdesk::SignalingClient phone, desktop, secondHost;
+        QList<zjdesk::protocol::Message> phoneMessages;
+        QList<zjdesk::protocol::Message> desktopMessages;
+        QString secondHostCode;
+        int connected = 0;
+        for (auto *client : {&phone, &desktop, &secondHost})
+        {
+            connect(client, &zjdesk::SignalingClient::connected, this, [&] { ++connected; });
+            client->open(url);
+        }
+        connect(&phone, &zjdesk::SignalingClient::messageReceived, this,
+            [&](const zjdesk::protocol::Message &message) { phoneMessages.append(message); });
+        connect(&desktop, &zjdesk::SignalingClient::messageReceived, this,
+            [&](const zjdesk::protocol::Message &message) { desktopMessages.append(message); });
+        connect(&secondHost, &zjdesk::SignalingClient::messageReceived, this,
+            [&](const zjdesk::protocol::Message &message) {
+                if (message.type == "remote_registered") secondHostCode = message.payload.value("code").toString();
+            });
+        QTRY_COMPARE(connected, 3);
+
+        QVERIFY(phone.send({"connect_remote_mobile", {}}));
+        QTRY_COMPARE(phoneMessages.size(), 1);
+        QCOMPARE(phoneMessages.takeFirst().payload.value("code").toString(), QString("not_registered"));
+
+        QVERIFY(phone.send({"register_remote", {{"name", "Android"}}}));
+        QVERIFY(desktop.send({"register_remote", {{"name", "Desktop"}}}));
+        QTRY_VERIFY(phoneMessages.size() == 1 && desktopMessages.size() == 1);
+        phoneMessages.clear();
+        desktopMessages.clear();
+
+        QVERIFY(phone.send({"connect_remote_mobile", {}}));
+        QTRY_COMPARE(phoneMessages.size(), 1);
+        QCOMPARE(phoneMessages.takeFirst().payload.value("code").toString(), QString("remote_unavailable"));
+        QCOMPARE(server.roomCount(), 0);
+
+        desktop.close();
+        desktop.open(url);
+        QTRY_COMPARE(connected, 4);
+        QVERIFY(desktop.send({"register_remote", {{"name", "Desktop"}, {"mobileHost", true}}}));
+        QTRY_COMPARE(desktopMessages.size(), 1);
+        const auto desktopCode = desktopMessages.takeFirst().payload.value("code").toString();
+        QVERIFY(zjdesk::protocol::isRemoteCodeValid(desktopCode));
+
+        QVERIFY(phone.send({"connect_remote_mobile", {}}));
+        QTRY_COMPARE(phoneMessages.size(), 1);
+        const auto response = phoneMessages.takeFirst();
+        QCOMPARE(response.type, QString("remote_paired"));
+        QVERIFY(response.payload.value("controller").toBool());
+        QVERIFY(response.payload.value("mobileDirect").toBool());
+        QVERIFY(!response.payload.value("peers").toArray().first().toObject().contains("code"));
+        QTRY_COMPARE(desktopMessages.size(), 1);
+        QCOMPARE(desktopMessages.first().type, QString("remote_paired"));
+        QVERIFY(desktopMessages.first().payload.value("mobileDirect").toBool());
+        QVERIFY(!desktopMessages.takeFirst().payload.value("controller").toBool());
+
+        QVERIFY(phone.send({"disconnect_remote", {}}));
+        QTRY_VERIFY(phoneMessages.size() == 1 && desktopMessages.size() == 1);
+        QCOMPARE(phoneMessages.takeFirst().type, QString("remote_ready"));
+        QCOMPARE(desktopMessages.takeFirst().type, QString("remote_ready"));
+        QCOMPARE(server.roomCount(), 0);
+
+        QVERIFY(phone.send({"connect_remote", {{"code", desktopCode}}}));
+        QTRY_VERIFY(phoneMessages.size() == 1 && desktopMessages.size() == 1);
+        QCOMPARE(phoneMessages.first().type, QString("remote_paired"));
+        QVERIFY(!desktopMessages.first().payload.value("mobileDirect").toBool());
+
+        phoneMessages.clear();
+        desktopMessages.clear();
+        QVERIFY(phone.send({"disconnect_remote", {}}));
+        QTRY_VERIFY(phoneMessages.size() == 1 && desktopMessages.size() == 1);
+        phoneMessages.clear();
+        QVERIFY(secondHost.send({"register_remote", {{"name", "Second host"}, {"mobileHost", true}}}));
+        QTRY_VERIFY(!secondHostCode.isEmpty());
+        QVERIFY(phone.send({"connect_remote_mobile", {}}));
+        QTRY_COMPARE(phoneMessages.size(), 1);
+        QCOMPARE(phoneMessages.takeFirst().payload.value("code").toString(), QString("remote_ambiguous"));
+    }
+
     void remoteReadyDistinguishesTransportLossFromExplicitEnd()
     {
         zjdesk::RoomServer server;

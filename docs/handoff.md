@@ -1,5 +1,11 @@
 # ZJdesk 项目交接
 
+## 2026-12-11 Android 免码连接
+
+新版 Android APK 选择电脑或填写地址后可免码发起连接。开启「允许 Android 连接」后，电脑端仍须批准控制。旧版 APK 保留校验码配对和原有批准设置。新版 APK 使用调试签名，用法见 [README](../README.md#用-android-控制-windows-或-linux)。
+
+Windows Release 通过 7 项 CTest 和 3 项桌面专项。Android 模拟器连接新版信令服务，验证了免码配对、等待桌面授权和拒绝后释放会话。实体手机、实际屏幕与键鼠传输、Tailscale 和 Ubuntu 本轮未复测。
+
 ## 2026-12-09 跨子网 1080p60 与 Android 远控
 
 WAN 档位最高 1920×1080 / 60 fps。Linux 的即时播放复用并行颜色转换，降低解码后转交画面的耗时。Android 可以通过桌面端显示的地址与 9 位码配对，从手机本地历史恢复上次输入的码。桌面默认人工确认，可在远程控制设置中为 Android 切换到自动批准。APK 使用调试签名，用法见 [README](../README.md#用-android-控制-windows-或-linux)。

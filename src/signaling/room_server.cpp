@@ -424,11 +424,14 @@ void RoomServer::receive(QWebSocket *socket, const QString &text)
             return reject(socket, "invalid_remote_identity");
         peer.name = name;
         peer.remotePeerAddress = peerAddress;
+        // Only the desktop on this signaling host can offer Android connections.
+        peer.mobileHost = message->payload.value("mobileHost").toBool() && socket->peerAddress().isLoopback();
         assignRemoteCode(socket, policy == "startup" ? QString()
             : QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex()), policy);
         return;
     }
-    if (message->type == "connect_remote" || message->type == "connect_remote_ip")
+    const bool mobileDirect = message->type == "connect_remote_mobile";
+    if (message->type == "connect_remote" || message->type == "connect_remote_ip" || mobileDirect)
     {
         if (peers_[socket].remoteCode.isEmpty()) return reject(socket, "not_registered");
         QWebSocket *target = nullptr;
@@ -437,6 +440,15 @@ void RoomServer::receive(QWebSocket *socket, const QString &text)
             const auto code = message->payload.value("code").toString();
             if (!protocol::isRemoteCodeValid(code)) return reject(socket, "invalid_remote_code");
             target = remoteCodes_.value(code, nullptr);
+        }
+        else if (mobileDirect)
+        {
+            for (auto it = peers_.cbegin(); it != peers_.cend(); ++it)
+            {
+                if (it.key() == socket || !it->mobileHost || it->remoteCode.isEmpty()) continue;
+                if (target) return reject(socket, "remote_ambiguous");
+                target = it.key();
+            }
         }
         else
         {
@@ -464,10 +476,13 @@ void RoomServer::receive(QWebSocket *socket, const QString &text)
         for (auto *member : {target, socket})
         {
             auto *other = member == socket ? target : socket;
-            send(member, {"remote_paired", {{"roomId", room}, {"roomType", "assistance"},
+            QJsonObject otherPeer{{"peerId", peers_[other].id}, {"name", peers_[other].name}};
+            if (!mobileDirect) otherPeer.insert("code", peers_[other].remoteCode);
+            QJsonObject pairing{{"roomId", room}, {"roomType", "assistance"},
                 {"peerId", peers_[member].id}, {"controller", member == socket},
-                {"peers", QJsonArray{QJsonObject{{"peerId", peers_[other].id}, {"name", peers_[other].name},
-                    {"code", peers_[other].remoteCode}}}}}});
+                {"peers", QJsonArray{otherPeer}}};
+            if (mobileDirect) pairing.insert("mobileDirect", true);
+            send(member, {"remote_paired", pairing});
         }
         return;
     }
