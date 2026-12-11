@@ -1680,6 +1680,11 @@ private slots:
         host.receiveControlRequest(request);
         QCOMPARE(host.remoteState(), Remote::Controlled);
         host.clearControl();
+        host.mobileDirect_ = true;
+        host.receiveControlRequest(request);
+        QCOMPARE(host.remoteState(), Remote::Pending);
+        host.clearControl();
+        host.mobileDirect_ = false;
         host.setRequiresMobileApproval(true);
         host.receiveControlRequest(request);
         QCOMPARE(host.remoteState(), Remote::Pending);

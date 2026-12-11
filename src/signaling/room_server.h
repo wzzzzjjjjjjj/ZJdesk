@@ -42,6 +42,7 @@ private:
         QString name;
         qint64 lastPong = 0;
         QString remoteCode;
+        bool mobileHost = false;
         QString remoteIdentity;
         QString remotePolicy;
         QString remotePeerAddress;

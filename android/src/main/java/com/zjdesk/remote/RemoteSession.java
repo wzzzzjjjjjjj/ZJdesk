@@ -66,7 +66,7 @@ final class RemoteSession {
     private DataChannel control;
     private VideoTrack track;
     private List<String> mediaIds = Collections.emptyList();
-    private String pairingCode, room, remoteId, requestId, stream, epoch;
+    private String room, remoteId, requestId, stream, epoch;
     private boolean registered, remoteDescriptionSet, localDescriptionSent;
     private boolean pictureReady, pictureStalled, reconnectAttempted, waitingForRoomRelease;
     private boolean inputFailurePending, diagnosticsSupported;
@@ -82,12 +82,12 @@ final class RemoteSession {
         this.listener = listener;
     }
 
-    void connect(String address, String code) {
-        beginConnection(request(address), null, code, "正在连接电脑…");
+    void connect(String address) {
+        beginConnection(request(address), null, "正在连接电脑…");
     }
 
-    void connectAutomatically(String lanAddress, String tailscaleAddress, String code) {
-        beginConnection(request(lanAddress), request(tailscaleAddress), code, "正在通过局域网连接…");
+    void connectAutomatically(String lanAddress, String tailscaleAddress) {
+        beginConnection(request(lanAddress), request(tailscaleAddress), "正在通过局域网连接…");
     }
 
     private static Request request(String address) {
@@ -97,9 +97,8 @@ final class RemoteSession {
         return request;
     }
 
-    private void beginConnection(Request request, Request fallback, String code, String status) {
+    private void beginConnection(Request request, Request fallback, String status) {
         finish("");
-        pairingCode = code;
         fallbackRequest = fallback;
         startSignaling(request, status);
     }
@@ -200,7 +199,9 @@ final class RemoteSession {
             case "error":
                 String code = data.optString("code");
                 finish(switch (code) {
-                    case "remote_unavailable", "invalid_remote_code" -> "校验码无效或电脑尚未开启 Android 连接";
+                    case "remote_unavailable" -> "电脑尚未开启 Android 连接";
+                    case "remote_ambiguous" -> "服务上有多个 Android 主机，请检查电脑端";
+                    case "unknown_type" -> "请更新电脑端 ZJdesk 以支持免校验码连接";
                     case "remote_busy" -> "电脑正在使用另一个远控会话";
                     default -> "电脑服务返回错误（" + code + "）";
                 });
@@ -223,7 +224,7 @@ final class RemoteSession {
                 }
                 requestId = UUID.randomUUID().toString().replace("-", "");
                 send("control", json("action", "request", "requestId", requestId));
-                listener.state("正在等待电脑授权。如电脑提示确认，请点击「允许控制」", true, false, false);
+                listener.state("正在等待电脑授权，请在电脑上点击「允许控制」", true, false, false);
                 main.removeCallbacks(timeout);
                 main.postDelayed(timeout, 65000);
             } else if ("revoke".equals(action) && requestId != null
@@ -475,7 +476,7 @@ final class RemoteSession {
     }
 
     private void pair() {
-        send("connect_remote", json("code", pairingCode));
+        send("connect_remote_mobile", new JSONObject());
         main.postDelayed(timeout, SIGNALING_TIMEOUT_MS);
     }
 
@@ -606,7 +607,6 @@ final class RemoteSession {
             if (!registered) old.cancel();
             else old.close(1000, "");
         }
-        pairingCode = null;
         registered = reconnectAttempted = waitingForRoomRelease = false;
         resetMedia();
         if (!reason.isEmpty()) listener.state(reason, false, false, false);

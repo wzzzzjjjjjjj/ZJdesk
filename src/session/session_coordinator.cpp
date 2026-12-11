@@ -342,8 +342,10 @@ SessionCoordinator::SessionCoordinator(QObject *parent) : QObject(parent)
             return;
         if (remoteAccess_)
         {
-            changeState(State::Joining, remotePeerAddress_.isEmpty() ? QStringLiteral("正在获取本机校验码") : QStringLiteral("正在注册远程控制服务"));
+            changeState(State::Joining, mobileHost_ || !remotePeerAddress_.isEmpty()
+                ? QStringLiteral("正在注册远程控制服务") : QStringLiteral("正在获取本机校验码"));
             QJsonObject registration{{"name", name_}};
+            if (mobileHost_) registration.insert("mobileHost", true);
             if (!remotePeerAddress_.isEmpty()) registration.insert("peerAddress", remotePeerAddress_);
             registeredRemoteCodePolicy_ = remotePeerAddress_.isEmpty() ? remoteCodePolicy_ : QStringLiteral("startup");
             if (registeredRemoteCodePolicy_ != "startup")
@@ -490,12 +492,20 @@ void SessionCoordinator::disconnectRemote()
     clearMembership();
     if (!signaling_.send({"disconnect_remote", {}}))
         return fail(QStringLiteral("断开请求发送失败，信令连接已关闭"));
-    changeState(State::WaitingForPeer, remotePeerAddress_.isEmpty() ? QStringLiteral("已在线，可输入对方校验码连接") : QStringLiteral("已在线，可连接已验证的对端 IP"));
+    changeState(State::WaitingForPeer, remoteReadyDetail());
     emit membersChanged();
+}
+
+QString SessionCoordinator::remoteReadyDetail() const
+{
+    if (mobileHost_) return QStringLiteral("已在线，等待 Android 连接");
+    return remotePeerAddress_.isEmpty() ? QStringLiteral("已在线，可输入对方校验码连接")
+        : QStringLiteral("已在线，可连接已验证的对端 IP");
 }
 
 void SessionCoordinator::clearMembership()
 {
+    mobileDirect_ = false;
     clearConference(false);
     clearScreenShare(true);
     failedStreamId_.clear();
@@ -1238,7 +1248,7 @@ void SessionCoordinator::receiveControlRequest(const QJsonObject &message)
         remoteDetail_ = peerName_ + (mobileHost_ ? QStringLiteral(" 请求控制本机，请选择允许或拒绝")
             : QStringLiteral(" 请求控制本机（含双方文件复制），请选择允许或拒绝"));
         controlDeadline_.start(30000);
-        if (remoteAccess_ && mobileHost_ && !requireMobileApproval_ && grantControl())
+        if (remoteAccess_ && mobileHost_ && !mobileDirect_ && !requireMobileApproval_ && grantControl())
             return;
         emit remoteChanged();
         if (remoteAccess_ && !mobileHost_ && !requireRemoteApproval_)
@@ -1602,11 +1612,12 @@ void SessionCoordinator::receive(const protocol::Message &message)
         remoteCode_ = code;
         if (state_ == State::WaitingForPeer) { emit stateChanged(state_); return; }
         deadline_.stop();
-        changeState(State::WaitingForPeer, remotePeerAddress_.isEmpty() ? QStringLiteral("已在线，可输入对方校验码连接") : QStringLiteral("已在线，可连接已验证的对端 IP"));
+        changeState(State::WaitingForPeer, remoteReadyDetail());
         return;
     }
     if (remoteAccess_ && message.type == "remote_paired" && state_ == State::WaitingForPeer)
     {
+        mobileDirect_ = message.payload.value("mobileDirect").toBool();
         remoteConnecting_ = false;
         roomId_ = message.payload.value("roomId").toString();
         remoteDialPending_ = message.payload.value("controller").toBool();
@@ -1629,7 +1640,7 @@ void SessionCoordinator::receive(const protocol::Message &message)
         clearScreenShare(false);
         clearMembership();
         remoteDialPending_ = false;
-        changeState(State::WaitingForPeer, remotePeerAddress_.isEmpty() ? QStringLiteral("已在线，可输入对方校验码连接") : QStringLiteral("已在线，可连接已验证的对端 IP"));
+        changeState(State::WaitingForPeer, remoteReadyDetail());
         emit membersChanged();
         return;
     }

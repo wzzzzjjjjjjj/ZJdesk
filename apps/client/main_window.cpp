@@ -681,11 +681,11 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
         preferences.setValue("requireApproval", enabled);
     });
     settingsBodyLayout->addWidget(requireApproval);
-    auto *requireMobileApproval = new QCheckBox(QStringLiteral("Android 连接需要二次确认"));
+    auto *requireMobileApproval = new QCheckBox(QStringLiteral("旧版 Android 校验码连接需要确认"));
     requireMobileApproval->setObjectName("requireMobileApproval");
     requireMobileApproval->setChecked(remotePreferences.value("requireMobileApproval", true).toBool());
     session_.setRequiresMobileApproval(requireMobileApproval->isChecked());
-    requireMobileApproval->setToolTip(QStringLiteral("取消勾选后，Android 通过当前校验码配对便会自动获得控制权限。下次请求生效。"));
+    requireMobileApproval->setToolTip(QStringLiteral("取消勾选后，旧版 Android 通过当前校验码配对即可自动获得控制权限。免码连接始终需要确认。"));
     auto *mobileApprovalError = text(QStringLiteral("Android 确认设置保存失败，仍使用原设置"), "mobileApprovalError");
     mobileApprovalError->setWordWrap(true);
     mobileApprovalError->hide();
@@ -2350,7 +2350,7 @@ void MainWindow::refreshSession()
             for (const auto &address : zjdesk::NetworkSetup::localAddresses())
                 addresses.append(QStringLiteral("%1:%2").arg(address).arg(port));
             mobileHostStatus_->setText(session_.remoteCode().isEmpty() ? session_.detail() :
-                QStringLiteral("电脑地址 %1\n校验码 %2").arg(addresses.join(QStringLiteral(" / ")), session_.remoteCode()));
+                QStringLiteral("电脑地址 %1\n新版 Android 可直接连接，旧版校验码 %2").arg(addresses.join(QStringLiteral(" / ")), session_.remoteCode()));
         }
         networkPeer_->setEnabled(!mobile);
         findChild<QPushButton *>("addPeerDevice")->setEnabled(!mobile);

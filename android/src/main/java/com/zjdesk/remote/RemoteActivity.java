@@ -11,10 +11,8 @@ import android.graphics.SurfaceTexture;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.TextWatcher;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.Gravity;
@@ -32,14 +30,11 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
-import org.json.JSONArray;
-import org.json.JSONException;
 import org.webrtc.DefaultVideoDecoderFactory;
 import org.webrtc.EglBase;
 import org.webrtc.EglRenderer;
@@ -48,11 +43,8 @@ import org.webrtc.PeerConnectionFactory;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -61,7 +53,6 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private static final int QT_SPECIAL = 0x01000000;
     private static final float MAX_ZOOM = 4;
     private static final int DEFAULT_PORT = 8765;
-    private static final int CODE_HISTORY_LIMIT = 10;
     private static final String CONNECTION_HINT = "在电脑端选择「允许 Android 连接」";
     private enum Gesture { NONE, TAP, DRAG, TWO_FINGERS, ZOOM, SCROLL, PAN, IGNORE }
     private final AtomicInteger rendered = new AtomicInteger();
@@ -73,15 +64,13 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private EglRenderer renderer;
     private PeerConnectionFactory factory;
     private RemoteSession session;
-    private EditText address, port, code;
+    private EditText address, port;
     private LinearLayout manualFields;
     private RadioGroup computers;
     private RadioButton linux, manual;
     private ScrollView connectionPage;
     private FrameLayout operationPage;
-    private Button connectButton, historyButton, rightButton;
-    private String codeEndpoint;
-    private boolean restoringCode;
+    private Button connectButton, rightButton;
     private TextView connectionStatus, quality, pictureStatus;
     private TextureView video;
     private RemoteKeyboard remoteKeyboard;
@@ -167,44 +156,15 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         address = field(manualFields, "电脑 IP", "例如 192.168.1.10",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, EditorInfo.IME_ACTION_NEXT);
         port = field(manualFields, "端口", Integer.toString(DEFAULT_PORT),
-                InputType.TYPE_CLASS_NUMBER, EditorInfo.IME_ACTION_NEXT);
-        TextView codeLabel = label(form, "校验码");
-        LinearLayout codeRow = new LinearLayout(this);
-        form.addView(codeRow);
-        code = field(codeLabel, "电脑显示的 9 位校验码",
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD,
-                EditorInfo.IME_ACTION_GO);
-        codeRow.addView(code, new LinearLayout.LayoutParams(0, dp(48), 1));
-        historyButton = button("▾", this::showCodeHistory);
-        historyButton.setContentDescription("历史校验码");
-        historyButton.setPadding(0, 0, 0, 0);
-        codeRow.addView(historyButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                InputType.TYPE_CLASS_NUMBER, EditorInfo.IME_ACTION_GO);
         port.setFilters(new InputFilter[]{new InputFilter.LengthFilter(5)});
-        code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(9)});
         address.setNextFocusForwardId(port.getId());
-        port.setNextFocusForwardId(code.getId());
-        code.setOnEditorActionListener((view, action, event) -> {
+        port.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_GO || connected) return false;
             connect();
             return true;
         });
         loadEndpoint();
-        refreshCodeHistory();
-        TextWatcher endpointWatcher = new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable text) { refreshCodeHistory(); }
-        };
-        address.addTextChangedListener(endpointWatcher);
-        port.addTextChangedListener(endpointWatcher);
-        code.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
-            @Override public void afterTextChanged(Editable text) {
-                if (!restoringCode && codeEndpoint != null && text.toString().matches("[0-9]{9}"))
-                    rememberCode(text.toString());
-            }
-        });
         computers.setOnCheckedChangeListener((group, id) -> selectionChanged());
         connectButton = button("连接", () -> {
             if (connected) session.disconnect();
@@ -395,71 +355,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
 
     private void selectionChanged() {
         manualFields.setVisibility(manual.isChecked() ? View.VISIBLE : View.GONE);
-        refreshCodeHistory();
         connectionStatus.setText(CONNECTION_HINT);
-    }
-
-    private void refreshCodeHistory() {
-        String endpoint = historyEndpoint();
-        if (Objects.equals(codeEndpoint, endpoint)) return;
-        codeEndpoint = endpoint;
-        List<String> codes = savedCodes();
-        restoringCode = true;
-        code.setText(codes.isEmpty() ? "" : codes.get(0));
-        restoringCode = false;
-        historyButton.setEnabled(!connected && !codes.isEmpty());
-    }
-
-    private String historyEndpoint() {
-        if (!manual.isChecked()) return linux.isChecked() ? "linux" : "windows";
-        int number = portNumber(port.getText().toString().trim());
-        if (number < 1 || number > 65535) return null;
-        try {
-            URI server = parseEndpoint(address.getText().toString().trim());
-            if (server.getPort() >= 0 && server.getPort() != number) return null;
-            return endpointUrl(server, number);
-        } catch (URISyntaxException invalid) {
-            return null;
-        }
-    }
-
-    private List<String> savedCodes() {
-        List<String> codes = new ArrayList<>();
-        if (codeEndpoint == null) return codes;
-        String stored = getPreferences(MODE_PRIVATE).getString("pairingCodes/" + codeEndpoint, "[]");
-        try {
-            JSONArray history = new JSONArray(stored);
-            for (int i = 0; i < history.length() && codes.size() < CODE_HISTORY_LIMIT; ++i) {
-                String value = history.optString(i);
-                if (value.matches("[0-9]{9}") && !codes.contains(value)) codes.add(value);
-            }
-        } catch (JSONException ignored) {
-            // Treat an unreadable history as empty.
-        }
-        return codes;
-    }
-
-    private void rememberCode(String value) {
-        List<String> codes = savedCodes();
-        codes.remove(value);
-        codes.add(0, value);
-        if (codes.size() > CODE_HISTORY_LIMIT) codes.remove(CODE_HISTORY_LIMIT);
-        var preferences = getPreferences(MODE_PRIVATE).edit()
-                .putString("pairingCodes/" + codeEndpoint, new JSONArray(codes).toString());
-        if (manual.isChecked()) preferences.putString("address", codeEndpoint);
-        preferences.apply();
-        historyButton.setEnabled(!connected);
-    }
-
-    private void showCodeHistory() {
-        PopupMenu history = new PopupMenu(this, historyButton);
-        for (String value : savedCodes()) history.getMenu().add(value);
-        history.setOnMenuItemClickListener(item -> {
-            code.setText(item.getTitle());
-            code.setSelection(code.length());
-            return true;
-        });
-        history.show();
     }
 
     private String presetUrl(boolean tailscale) {
@@ -513,12 +409,9 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     }
 
     private void connect() {
-        String enteredCode = code.getText().toString();
         if (!manual.isChecked()) {
-            if (validCode(enteredCode)) {
-                session.connectAutomatically(presetUrl(false), presetUrl(true), enteredCode);
-                hideKeyboard();
-            }
+            session.connectAutomatically(presetUrl(false), presetUrl(true));
+            hideKeyboard();
             return;
         }
         String enteredAddress = address.getText().toString().trim();
@@ -541,10 +434,9 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
             port.requestFocus();
             return;
         }
-        if (!validCode(enteredCode)) return;
         try {
             String url = endpointUrl(server, number);
-            session.connect(url, enteredCode);
+            session.connect(url);
             getPreferences(MODE_PRIVATE).edit().putString("address", url).apply();
             hideKeyboard();
         } catch (IllegalArgumentException invalid) {
@@ -553,15 +445,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         }
     }
 
-    private boolean validCode(String value) {
-        if (value.matches("[0-9]{9}")) return true;
-        connectionStatus.setText("请输入电脑显示的 9 位校验码");
-        code.requestFocus();
-        return false;
-    }
-
     private void hideKeyboard() {
-        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(code.getWindowToken(), 0);
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(connectionPage.getWindowToken(), 0);
     }
 
     @Override public void state(
@@ -582,8 +467,6 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         setChoicesEnabled(computers, !connected);
         address.setEnabled(!connected);
         port.setEnabled(!connected);
-        code.setEnabled(!connected);
-        historyButton.setEnabled(!connected && !savedCodes().isEmpty());
         if (pageChanged) {
             connectionPage.setVisibility(showDesktop ? View.GONE : View.VISIBLE);
             operationPage.setVisibility(showDesktop ? View.VISIBLE : View.GONE);

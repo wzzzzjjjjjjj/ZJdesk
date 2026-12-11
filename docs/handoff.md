@@ -1,5 +1,11 @@
 # ZJdesk 项目交接
 
+## 2026-12-11 Android 免码连接
+
+新版 Android APK 选择电脑或填写地址后可免码发起连接。开启「允许 Android 连接」后，电脑端仍须批准控制。旧版 APK 保留校验码配对和原有批准设置。新版 APK 使用调试签名，用法见 [README](../README.md#用-android-控制-windows-或-linux)。
+
+Windows Release 通过 7 项 CTest 和 3 项桌面专项。Android 模拟器连接新版信令服务，验证了免码配对、等待桌面授权和拒绝后释放会话。实体手机、实际屏幕与键鼠传输、Tailscale 和 Ubuntu 本轮未复测。
+
 ## 2026-12-09 跨子网 1080p60 与 Android 远控
 
 WAN 档位最高 1920×1080 / 60 fps。Linux 的即时播放复用并行颜色转换，降低解码后转交画面的耗时。Android 可以通过桌面端显示的地址与 9 位码配对，从手机本地历史恢复上次输入的码。桌面默认人工确认，可在远程控制设置中为 Android 切换到自动批准。APK 使用调试签名，用法见 [README](../README.md#用-android-控制-windows-或-linux)。
@@ -155,7 +161,6 @@ Windows / Ubuntu 22.04 Release 构建及常规回归通过，新增双方结束�
 按最新交互要求，已移除单独的 IP 弹框：直接显示主界面，在最上方只填对端 IPv4（Windows 填 Linux，Linux 填 Windows），本机源地址自动选择，空输入标红。Linux 客户端自动提供共用信令服务。本机活动地址、对端 ping 与 WebSocket 通过后才注册远控码、请求摄像头权限并开放远控 / 入会；编辑 IP 会断开并撤销验证。输入会保留，每次重新启动仍需验证。构建无需输入 IP。屏幕共享和会议均绑定验证的本机 IP。使用方法见 [启动网络验证](startup-network.md)。
 
 新版主界面验证与构建结果见 [内嵌验证记录](validation-inline-network-20261106.md)。原弹框版本的 6 组 CTest、44 项启动器模拟回归和媒体验证保留于 [历史记录](validation-startup-network-20261106.md)。ping 测试使用模拟程序，WebSocket 使用真实本地服务；此次 Ubuntu 构建、真实双机远控 / 摄像头 / 语音验收尚未完成。正式 EXE / ZIP / AppImage 未重新打包。
->>>>>>> codex/ZJdesk-2
 
 ## 2026-11-05 应用与界面图标
 
@@ -180,7 +185,6 @@ Windows / Ubuntu 22.04 Release 构建部署及 42 项启动回归通过；两端
 ## 2026-11-05 远控放大画面隐藏覆盖控件
 
 协作远控进入放大画面时隐藏顶部本机校验码，不显示画面内“缩小”按钮；按 Esc 恢复窗口后重新显示本机码。会议画面的按钮保持原有行为。两端原生 OpenGL 专项通过，见 [校验码验证](validation-remote-codes-20261105.md)。
->>>>>>> codex/ZJdesk-1
 
 ## 2026-11-05 构建启动默认复用两端缓存
 

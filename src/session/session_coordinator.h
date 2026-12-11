@@ -177,6 +177,7 @@ private:
     void retryPeerSession();
     void rememberPeerShare();
     void clearMembership();
+    QString remoteReadyDetail() const;
     void receiveShare(const protocol::Message &message);
     void clearScreenShare(bool notifyPeer);
     bool startMeetingShare(const QString &source, int targetFps);
@@ -213,7 +214,7 @@ private:
     QString profileShareSource_;
     int profileShareFps_ = 0;
     bool remoteAccess_ = false, remoteDialPending_ = false, remoteConnecting_ = false, requireRemoteApproval_ = true;
-    bool mobileHost_ = false;
+    bool mobileHost_ = false, mobileDirect_ = false;
     bool requireMobileApproval_ = true;
     QString remoteCode_;
     QString remoteCodePolicy_ = "startup", registeredRemoteCodePolicy_ = "startup", remoteIdentity_;

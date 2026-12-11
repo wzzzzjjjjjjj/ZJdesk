@@ -10,7 +10,7 @@
 ## 当前：跨局域网 1080p60 与 Android 远控
 
 - WAN 帧率上限已提高到 60，Linux 即时播放启用并行颜色转换。原有拥塞降档与恢复仍在运行。
-- Android APK 支持连接 Windows 和 Linux X11 主机，按电脑保存最近输入的校验码并提供下拉历史。桌面端可设为校验码配对后自动批准控制。跨网和媒体实测见 [跨网与 Android 验证](validation-wan-1080p60-android-20261209.md)。
+- 新版 Android APK 支持免码连接 Windows 和 Linux X11 主机。桌面端批准后即可控制，旧版 APK 仍支持校验码配对。跨网和媒体实测见 [跨网与 Android 验证](validation-wan-1080p60-android-20261209.md)。
 
 ## 2026-11：跨局域网 1080p30
 
