@@ -671,6 +671,54 @@ private slots:
         receiver.stop(10);
     }
 
+    void wanShareAvoidsPeriodicKeyframeBursts_data()
+    {
+        QTest::addColumn<bool>("mobile");
+        QTest::newRow("mobile") << true;
+        QTest::newRow("desktop") << false;
+    }
+
+    void wanShareAvoidsPeriodicKeyframeBursts()
+    {
+        QFETCH(bool, mobile);
+        const auto oldWan = qgetenv("ZJDESK_SHARE_WAN");
+        const auto restore = qScopeGuard([&] {
+            if (oldWan.isNull()) qunsetenv("ZJDESK_SHARE_WAN");
+            else qputenv("ZJDESK_SHARE_WAN", oldWan);
+        });
+        if (!mobile) qputenv("ZJDESK_SHARE_WAN", "1");
+        QVERIFY(zjdesk::MediaEnvironment::inspect().ready);
+        zjdesk::ScreenShare sender, receiver;
+        int decoded = 0;
+        quint64 extraKeyframes = 0;
+        quint64 framesAfterStartup = 0;
+        quint64 start = 0;
+        QObject callbacks;
+        connect(&receiver, &zjdesk::ScreenShare::frameReady, &callbacks,
+            [&](quint64, const QImage &) { ++decoded; });
+        connect(&sender, &zjdesk::ScreenShare::statisticsReady, &callbacks,
+            [&](quint64, const zjdesk::ShareStats &stats) {
+                if (start > 0)
+                {
+                    framesAfterStartup = stats.processedFrames - start;
+                    extraKeyframes += stats.keyframes;
+                }
+                else if (decoded >= 15)
+                    start = stats.processedFrames;
+            });
+        connect(&sender, &zjdesk::ScreenShare::negotiationReady, &receiver,
+            [&](quint64, const QString &type, const QJsonObject &message) { receiver.negotiate(type, message, 9); });
+        connect(&receiver, &zjdesk::ScreenShare::negotiationReady, &sender,
+            [&](quint64, const QString &type, const QJsonObject &message) { sender.negotiate(type, message, 7); });
+        receiver.start(false, {}, 9);
+        sender.start(true, "test", 7, 15, 60, mobile);
+        // Cross the former five-second refresh interval on an intact VP9 stream.
+        QTRY_VERIFY_WITH_TIMEOUT(framesAfterStartup >= 90 && decoded >= 90, 20000);
+        QCOMPARE(extraKeyframes, quint64(0));
+        sender.stop(8);
+        receiver.stop(10);
+    }
+
     void wanStalledFeedbackChangesDecodedFrameSize()
     {
         QVERIFY(zjdesk::MediaEnvironment::inspect().ready);
@@ -683,7 +731,10 @@ private slots:
         zjdesk::ScreenShare sender, receiver;
         QSignalSpy decisions(&sender, &zjdesk::ScreenShare::profileChanged);
         QSize decoded;
+        double feedbackFps = -2;
         QObject callbacks;
+        connect(&sender, &zjdesk::ScreenShare::statisticsReady, &callbacks,
+            [&](quint64, const zjdesk::ShareStats &stats) { feedbackFps = stats.peerFps; });
         connect(&receiver, &zjdesk::ScreenShare::frameReady, &callbacks,
             [&](quint64, const QImage &frame) { decoded = frame.size(); });
         connect(&sender, &zjdesk::ScreenShare::negotiationReady, &receiver,
@@ -696,6 +747,13 @@ private slots:
         receiver.start(false, {}, 9);
         sender.start(true, "test-hd", 7, 0, 60, true);
         QTRY_COMPARE_WITH_TIMEOUT(decoded, QSize(1920, 1080), 15000);
+        // Android can report zero counters for several seconds while ICE is connecting.
+        const QJsonObject connecting{{"action", "stats"}, {"revision", 1}, {"fps", 0},
+            {"packetsReceived", 0}, {"packetsLost", 0}};
+        sender.negotiate("share", connecting, 7);
+        feedbackFps = -2;
+        QTRY_VERIFY_WITH_TIMEOUT(feedbackFps != -2, 3000);
+        QCOMPARE(feedbackFps, -1.0);
         const QJsonObject stalled{{"action", "stats"}, {"revision", 1}, {"fps", 0},
             {"packetsReceived", 238}, {"packetsLost", 1051}};
         sender.negotiate("share", stalled, 7);

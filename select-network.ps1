@@ -34,6 +34,13 @@ function Get-ZjdeskWindowsAddresses {
     }
 }
 
+function Get-ZjdeskSshTimeout {
+    param([string]$Endpoint)
+    # A relayed Tailscale SSH banner can arrive well after the TCP handshake.
+    if ($Endpoint -match '(^|@)100\.([0-9]+)\.' -and [int]$Matches[2] -in 64..127) { return 30 }
+    return 8
+}
+
 function Resolve-ZjdeskNetwork {
     param([string[]]$LinuxSsh, [string]$LinuxAddress, [string]$WindowsAddress, [switch]$PreferTailscale)
     $priority = @{ wired = 0; wireless = 1; tailscale = 2 }
@@ -72,6 +79,7 @@ done
     $sshTarget = ''
     $sshFailures = @()
     foreach ($endpoint in $LinuxSsh) {
+        $sshTimeout = Get-ZjdeskSshTimeout $endpoint
         foreach ($attempt in 1..2) {
             $output = @()
             $inventory = @()
@@ -81,7 +89,7 @@ done
                 # PowerShell 5.1 treats redirected native stderr as an error stream.
                 # Judge SSH by its exit status and inventory, including when it prints warnings.
                 $ErrorActionPreference = 'Continue'
-                $output = @(& ssh -n -o BatchMode=yes -o ConnectTimeout=8 $endpoint ($inventoryCommand -replace "`r`n", "`n") 2>&1)
+                $output = @(& ssh -n -o BatchMode=yes -o "ConnectTimeout=$sshTimeout" $endpoint ($inventoryCommand -replace "`r`n", "`n") 2>&1)
                 $sshExitCode = $LASTEXITCODE
             } catch {
                 $output = @($_.Exception.Message)

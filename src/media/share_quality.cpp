@@ -62,10 +62,25 @@ bool ShareQuality::observeWanFeedback(int encoderBudget, double receivedFps, boo
 {
     if (!wideArea_)
         return false;
+    if (receivedFps >= 0)
+        wanFeedbackSeen_ = true;
+    if (!previousFeedbackFresh)
+    {
+        stableWindows_ = 0;
+        if (!draining_)
+            preDrainFps_ = 0;
+    }
+    // Count peer reports, not sender timer ticks that can reuse a single report.
+    const auto &current = profiles_.at(index_);
+    const bool headroom = !draining_ && networkHealthy_
+        && encoderBudget >= current.bitrate() && receivedFps >= current.fps * 0.95;
+    headroomReports_ = headroom ? (previousFeedbackFresh ? headroomReports_ + 1 : 1) : 0;
+    constexpr int stallBudget = 160000;
     if (holdingStallProfile_)
     {
-        // Resume normal recovery only when both the budget and receiver have recovered.
-        const bool recovering = encoderBudget >= 512000 && receivedFps >= profile().fps * 0.85;
+        // A fixed 512 kbps exit threshold is unreachable with smaller configured GCC caps.
+        const bool recovering = networkHealthy_ && encoderBudget > stallBudget && receivedFps >= current.fps * 0.85
+            && excessDelayMs_ < 60;
         stableWindows_ = recovering ? (previousFeedbackFresh ? stableWindows_ + 1 : 1) : 0;
         if (stableWindows_ >= 3)
         {
@@ -74,7 +89,7 @@ bool ShareQuality::observeWanFeedback(int encoderBudget, double receivedFps, boo
         }
         return false;
     }
-    const bool stalled = encoderBudget > 0 && encoderBudget <= 160000 && receivedFps >= 0 && receivedFps <= 1;
+    const bool stalled = encoderBudget > 0 && encoderBudget <= stallBudget && receivedFps >= 0 && receivedFps <= 1;
     stalledReports_ = stalled ? (previousFeedbackFresh ? stalledReports_ + 1 : 1) : 0;
     if (stalledReports_ < 2)
         return false;
@@ -83,7 +98,7 @@ bool ShareQuality::observeWanFeedback(int encoderBudget, double receivedFps, boo
     index_ = profiles_.size() - 1; // Smallest source-proportional size at 5 fps.
     holdingStallProfile_ = true;
     draining_ = false;
-    drainCeilingFps_ = 0;
+    preDrainFps_ = drainCeilingFps_ = 0;
     stalledReports_ = slowWindows_ = stableWindows_ = 0;
     return index_ != previous;
 }
@@ -104,12 +119,18 @@ bool ShareQuality::observe(double encodedFps, double receivedFps)
     int higherResolution = index_ - 1;
     while (higherResolution >= 0 && profiles_.at(higherResolution).size == profile().size)
         --higherResolution;
-    stableWindows_ = excessDelayMs_ < 60 && actual >= fps * (higherResolution >= 0 ? 0.85 : 0.95)
+    // Legacy peers never send feedback. Once it is available, stale samples cannot justify an upgrade.
+    const bool receiverReady = !wanFeedbackSeen_ || (receivedFps >= 0 && networkHealthy_);
+    stableWindows_ = receiverReady && excessDelayMs_ < 60 && actual >= fps * (higherResolution >= 0 ? 0.85 : 0.95)
         ? stableWindows_ + 1 : 0;
+    // The final same-size step can use reports gathered during the sender's settle period.
+    const bool finalStep = index_ == 1 && profile().size == profiles_.first().size;
+    const bool fastRecovery = headroomReports_ >= 3 && stableWindows_ >= (finalStep ? 1 : 3)
+        && receivedFps >= fps * 0.95 && encodedFps >= fps * 0.95;
     const int previous = index_;
     if (slowWindows_ >= (encoderStarved ? 2 : 4) && index_ + 1 < profiles_.size())
         ++index_;
-    else if (stableWindows_ >= 15 && index_ > 0)
+    else if (index_ > 0 && (stableWindows_ >= 15 || fastRecovery))
         // On the lowest WAN rungs, restore motion before increasing pixel count.
         index_ = higherResolution >= 0 && !(wideArea_ && fps < MinimumFps)
             ? higherResolution : index_ - 1;
@@ -118,21 +139,32 @@ bool ShareQuality::observe(double encodedFps, double receivedFps)
     clampFpsLimit();
     if (index_ == previous)
         return false;
-    slowWindows_ = stableWindows_ = 0;
+    slowWindows_ = stableWindows_ = headroomReports_ = 0;
     return true;
 }
 
-bool ShareQuality::observeBacklog(double backlogMs, double receiverFps)
+bool ShareQuality::observeBacklog(double backlogMs, double receiverFps, bool timely)
 {
     if (holdingStallProfile_ || !(backlogMs >= 0))
+    {
+        preDrainFps_ = 0;
         return false;
+    }
     if (!(backlogMs >= (draining_ ? ReleaseBacklogMs : DrainBacklogMs)))
     {
         if (!draining_)
+        {
+            preDrainFps_ = wideArea_ && networkHealthy_ && backlogMs < ReleaseBacklogMs
+                && receiverFps >= profile().fps * 0.8 ? profile().fps : 0;
             return false;
-        // 排空后先回到实测能力对应的档位，跨网再用稳定窗口确认是否能升档。
+        }
+        // A one-report spike understates capacity. Retry the prior rate only if
+        // the first post-drain report confirms the receiver has caught up.
         draining_ = false;
         const int previous = index_;
+        if (timely && preDrainFps_ > 0 && networkHealthy_ && receiverFps >= profile().fps * 0.95)
+            drainCeilingFps_ = preDrainFps_;
+        preDrainFps_ = 0;
         index_ = rungForFps(drainCeilingFps_ > 0 ? drainCeilingFps_ : profile().fps);
         if (wideArea_)
             drainCeilingFps_ = 0;
@@ -142,6 +174,8 @@ bool ShareQuality::observeBacklog(double backlogMs, double receiverFps)
     }
     // 单次跨网抖动时的接收帧率只用于本次排水。排水期间的帧率受主动降速影响，
     // 不能再拿来计算接收能力。
+    if (draining_ || preDrainFps_ != profile().fps)
+        preDrainFps_ = 0;
     if (!draining_ && (wideArea_ || receiverFps >= MinimumFps))
     {
         drainCeilingFps_ = receiverFps >= MinimumFps
@@ -224,13 +258,18 @@ bool ShareQuality::observeNetwork(qint64 receivedPackets, qint64 lostPackets, do
     }
     congestedWindows_ = loss >= 0.02 ? congestedWindows_ + 1 : 0;
     const bool healthy = loss >= 0 ? loss < 0.005 : excessDelayMs >= 0;
-    healthyNetworkWindows_ = healthy && excessDelayMs <= 60 ? healthyNetworkWindows_ + 1 : 0;
+    networkHealthy_ = healthy && excessDelayMs <= 60;
+    healthyNetworkWindows_ = networkHealthy_ ? healthyNetworkWindows_ + 1 : 0;
     const int current = profile().bitrate();
     int next = current;
     if (congestedWindows_ >= 2 || delayedWindows_ >= 3)
         next = qMax(minimumBitrate_, current * 85 / 100);
-    else if (healthyNetworkWindows_ >= 15 && bitrateLimit_ > 0)
-        next = qMin(qMin(profiles_.at(index_).bitrate(), maximumBitrate_), current + qMax(100000, current / 20));
+    else if (healthyNetworkWindows_ >= (wideArea_ ? 5 : 15) && bitrateLimit_ > 0)
+    {
+        // WAN also has a live GCC ceiling, so its soft limit can recover faster.
+        const int increase = qMax(100000, current / (wideArea_ ? 2 : 20));
+        next = qMin(qMin(profiles_.at(index_).bitrate(), maximumBitrate_), current + increase);
+    }
     else
         return false;
     congestedWindows_ = delayedWindows_ = healthyNetworkWindows_ = 0;

@@ -340,11 +340,7 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     brandRow->addWidget(brandMark);
     brandRow->addWidget(text("ZJdesk", "brand"));
     nav->addLayout(brandRow);
-    nav->addSpacing(4);
-    nav->addWidget(text(QStringLiteral("让协作跨越系统"), "sidebarSubtitle"));
     nav->addSpacing(32);
-    nav->addWidget(text("WORKSPACE", "navCaption"));
-    nav->addSpacing(4);
     auto *workspaceButton = new QPushButton(QStringLiteral("协作空间"));
     auto *diagnosticsButton = new QPushButton(QStringLiteral("运行诊断"));
     auto *meetingButton = new QPushButton(QStringLiteral("视频会议"));
@@ -363,15 +359,13 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     }
     workspaceButton->setChecked(true);
     nav->addStretch();
-    nav->addWidget(text("WINDOWS + LINUX", "navCaption"));
-    nav->addWidget(text(QStringLiteral("屏幕共享  %1").arg(zjdesk::build::Version), "sidebarSubtitle"));
     auto *settingsButton = new QPushButton(QStringLiteral("设置"));
     settingsButton->setObjectName("settingsButton");
     settingsButton->setIcon(navigationIcon(3));
     settingsButton->setIconSize(QSize(20, 20));
     settingsButton->setToolTip(QStringLiteral("选择麦克风、扬声器和摄像头"));
     auto *settingsRow = new QHBoxLayout;
-    settingsRow->addStretch();
+    settingsRow->addWidget(text(QString("v%1").arg(zjdesk::build::Version), "sidebarSubtitle"), 1);
     settingsRow->addWidget(settingsButton);
     nav->addLayout(settingsRow);
     rootLayout->addWidget(sidebar);
@@ -385,14 +379,8 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     header->setContentsMargins(0, 0, 0, 0);
     auto *headerWidget = new QWidget;
     headerWidget->setLayout(header);
-    auto *titles = new QVBoxLayout;
     auto *pageTitle = text(QStringLiteral("协作工作台"), "pageTitle");
-    auto *pageSubtitle = text(QStringLiteral("连接彼此的桌面，专注眼前的协作。"), "muted");
-    titles->setSpacing(5);
-    titles->addWidget(text("ZJDESK  /  COLLABORATION", "eyebrow"));
-    titles->addWidget(pageTitle);
-    titles->addWidget(pageSubtitle);
-    header->addLayout(titles);
+    header->addWidget(pageTitle);
     header->addStretch();
     // 状态与当前账号合成一组：长昵称只在自己的输入框里省略，不再把页头挤到窗口边缘。
     auto *headerActions = new QWidget;
@@ -409,24 +397,24 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     statusAnimation_->setStartValue(0.55);
     statusAnimation_->setEndValue(1.0);
     actionsLayout->addWidget(statusLabel_, 0, Qt::AlignVCenter);
-    auto *profile = new QWidget;
+    auto *profile = new QFrame;
     profile->setObjectName("userProfile");
     auto *profileLayout = new QHBoxLayout(profile);
-    profileLayout->setContentsMargins(12, 0, 0, 0);
-    profileLayout->setSpacing(10);
+    profileLayout->setContentsMargins(4, 4, 8, 4);
+    profileLayout->setSpacing(4);
     auto *profileAvatar = text({}, "profileAvatar");
     profileAvatar->setFixedSize(40, 40);
     profileAvatar->setAlignment(Qt::AlignCenter);
     meetingNameEdit_ = new QLineEdit(name);
     meetingNameEdit_->setObjectName("meetingDisplayName");
     meetingNameEdit_->setMaxLength(40);
-    meetingNameEdit_->setFixedWidth(132);
+    meetingNameEdit_->setFixedWidth(100);
     meetingNameEdit_->setPlaceholderText(QStringLiteral("你的昵称"));
     meetingNameEdit_->setAccessibleName(QStringLiteral("你的昵称"));
     profileLayout->addWidget(profileAvatar);
     profileLayout->addWidget(meetingNameEdit_);
-    actionsLayout->addWidget(profile, 0, Qt::AlignVCenter);
-    header->addWidget(headerActions, 0, Qt::AlignVCenter);
+    actionsLayout->addWidget(profile, 0, Qt::AlignCenter);
+    header->addWidget(headerActions, 0, Qt::AlignRight | Qt::AlignVCenter);
     const auto refreshProfile = [this, profile, profileAvatar] {
         const auto nickname = meetingNameEdit_->text().trimmed();
         profileAvatar->setText(nickname.isEmpty() ? QStringLiteral("我") : nickname.left(1).toUpper());
@@ -538,7 +526,6 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     remoteLayout->setContentsMargins(16, 8, 12, 8);
     remoteLayout->addWidget(text(QStringLiteral("共享画面"), "stageTitle"));
     remoteLayout->addStretch();
-    remoteLayout->addWidget(text("SCREEN / PREVIEW", "stageMeta"));
     expandButton_ = new QPushButton(QStringLiteral("放大画面"));
     expandButton_->setObjectName("expandVideoButton");
     expandButton_->setCheckable(true);
@@ -558,15 +545,22 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     memberHeader->addStretch();
     memberHeader->addWidget(memberLabel_, 0, Qt::AlignVCenter);
     sessionLayout->addLayout(memberHeader);
-    // 成员行改成上下堆叠：角色在上、名字在下，行高稳定，长昵称只在本行内省略。
     const auto memberRow = [](const QString &role, QLabel *value) {
         auto *row = new QWidget;
         row->setObjectName("memberRow");
-        auto *rowLayout = new QVBoxLayout(row);
-        rowLayout->setContentsMargins(0, 4, 0, 4);
-        rowLayout->setSpacing(1);
-        rowLayout->addWidget(text(role, "roleLabel"));
-        rowLayout->addWidget(value);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 7, 0, 7);
+        rowLayout->setSpacing(12);
+        auto *icon = text({}, "memberIcon");
+        icon->setPixmap(navigationIcon(0).pixmap(QSize(18, 18), row->devicePixelRatioF()));
+        icon->setFixedSize(32, 32);
+        icon->setAlignment(Qt::AlignCenter);
+        rowLayout->addWidget(icon);
+        auto *details = new QVBoxLayout;
+        details->setSpacing(2);
+        details->addWidget(text(role, "roleLabel"));
+        details->addWidget(value);
+        rowLayout->addLayout(details, 1);
         return row;
     };
     sessionLayout->addWidget(memberRow(QStringLiteral("本机"), elided(name, "localName")));
@@ -654,15 +648,26 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     auto *meetingSettings = new QDialog(this);
     meetingSettings->setObjectName("meetingSettings");
     meetingSettings->setWindowTitle(QStringLiteral("设置"));
-    meetingSettings->resize(660, 360);
+    meetingSettings->resize(690, 640);
     auto *settingsLayout = new QVBoxLayout(meetingSettings);
     settingsLayout->setContentsMargins(24, 22, 24, 20);
     settingsLayout->setSpacing(16);
     auto *settingsHeader = new QVBoxLayout;
     settingsHeader->setSpacing(3);
     settingsHeader->addWidget(text(QStringLiteral("设置"), "settingsTitle"));
-    settingsHeader->addWidget(text(QStringLiteral("远程控制安全策略与默认音视频设备，修改即时保存到本机。"), "settingsSubtitle"));
     settingsLayout->addLayout(settingsHeader);
+    auto *settingsScroll = new QScrollArea;
+    settingsScroll->setObjectName("settingsScroll");
+    settingsScroll->setFrameShape(QFrame::NoFrame);
+    settingsScroll->setWidgetResizable(true);
+    settingsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *settingsBody = new QWidget;
+    auto *sections = new QVBoxLayout(settingsBody);
+    sections->setContentsMargins(0, 0, 8, 0);
+    sections->setSpacing(16);
+    sections->setSizeConstraint(QLayout::SetMinAndMaxSize);
+    settingsScroll->setWidget(settingsBody);
+    settingsLayout->addWidget(settingsScroll, 1);
     auto *remoteCard = new QFrame;
     remoteCard->setObjectName("settingsForm");
     auto *settingsBodyLayout = new QVBoxLayout(remoteCard);
@@ -754,7 +759,7 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     codePolicyForm->labelForField(codePolicy)->setObjectName("remoteCodePolicyLabel");
     settingsBodyLayout->addLayout(codePolicyForm);
     settingsBodyLayout->addWidget(codePolicyError);
-    settingsLayout->addWidget(remoteCard);
+    sections->addWidget(remoteCard);
     auto *peerCard = new QFrame;
     peerCard->setObjectName("settingsForm");
     auto *peerLayout = new QVBoxLayout(peerCard);
@@ -808,7 +813,7 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     auto *peerHelp = text(QStringLiteral("首次只需填写对端 Tailscale IPv4 并连接一次，两端自动交换网卡地址。以后优先连接同网段局域网，失败回退 Tailscale，每 5 秒更新。两端均须运行新版程序并放行 TCP 服务端口。"), "peerConnectionHelp");
     peerHelp->setWordWrap(true);
     peerLayout->addWidget(peerHelp);
-    auto *peerRecoveryHelp = text(QStringLiteral("程序未返回地址时，备用 SSH 通过 Tailscale 查询 Linux 网卡，需已有主机信任和免交互登录权限。切换时画面可能短暂停顿，远控按现有设置重新授权。"));
+    auto *peerRecoveryHelp = text(QStringLiteral("程序未返回地址时，备用 SSH 通过 Tailscale 查询 Linux 网卡，需已有主机信任和免交互登录权限。切换时画面可能短暂停顿，远控按现有设置重新授权。"), "muted");
     peerRecoveryHelp->setWordWrap(true);
     peerLayout->addWidget(peerRecoveryHelp);
     auto *savePeer = new QPushButton(QStringLiteral("保存并应用"));
@@ -866,9 +871,8 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
             verifyStartupPeer();
         }
     });
-    settingsLayout->addWidget(peerCard);
     auto *deviceSection = new QVBoxLayout;
-    settingsLayout->addLayout(deviceSection);
+    sections->addLayout(deviceSection);
     deviceSection->setSpacing(10);
     deviceSection->addWidget(text(QStringLiteral("音视频设备"), "sectionTitle"));
     meetingServerEdit_ = new QLineEdit(serverUrl);
@@ -954,18 +958,17 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
             applyJoinDefaults();
         });
     }
-    auto *deviceNotice = text(QStringLiteral("默认使用默认设备，可选择其他设备并设置入会后的开启状态。默认开关自动保存，下次连接生效；不改变当前通话。通话中更换设备请先离会。建议佩戴耳机。"), "muted");
+    auto *deviceNotice = text(QStringLiteral("入会开关自动保存，下次连接生效。更换设备前请先离会。建议佩戴耳机。"), "muted");
     deviceNotice->setWordWrap(true);
     deviceSection->addWidget(deviceActionsCard);
     deviceSection->addWidget(deviceNotice);
-    settingsLayout->addStretch(1);
+    sections->addWidget(peerCard);
     auto *closeSettings = new QPushButton(QStringLiteral("完成"));
     closeSettings->setObjectName("settingsDone");
     settingsLayout->addWidget(closeSettings, 0, Qt::AlignRight);
     connect(closeSettings, &QPushButton::clicked, meetingSettings, &QDialog::hide);
     meetingSettings->ensurePolished();
-    // Keep the styled device rows from being compressed below their full content height.
-    meetingSettings->setMinimumHeight(meetingSettings->sizeHint().height());
+    meetingSettings->setMinimumSize(580, 420);
     auto *views = new QHBoxLayout;
     views->setSpacing(14);
     auto *localConference = new VideoSurface;
@@ -1288,7 +1291,6 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     connect(meetingButton, &QPushButton::clicked, pages, [=] {
         pages->setCurrentWidget(meeting);
         pageTitle->setText(QStringLiteral("视频会议"));
-        pageSubtitle->setText(QStringLiteral("与房间中的其他成员进行视频和语音通话。"));
     });
     // 进入视频会议页时自动枚举一次设备，确认摄像头是否存在；通话中用现有设备，不打断采集。
     connect(meetingButton, &QPushButton::clicked, this, [this] {
@@ -1347,17 +1349,9 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     diagnosticsLayout->addWidget(logView_, 1);
     pages->addWidget(diagnostics);
     contentLayout->addWidget(pages, 1);
-    auto *footer = new QHBoxLayout;
-    footer->setContentsMargins(0, 0, 0, 0);
-    auto *footerWidget = new QWidget;
-    footerWidget->setLayout(footer);
-    footer->addWidget(text(QStringLiteral("局域网协作"), "footer"));
-    footer->addStretch();
-    footer->addWidget(text(QString("ZJdesk %1").arg(zjdesk::build::Version), "footer"));
-    contentLayout->addWidget(footerWidget);
     rootLayout->addWidget(content, 1);
     normalWidgets_ = {sidebar, headerWidget, identityHeader, remoteCodeLabel_, connectionCard, sessionScroll, stageHeader,
-        deviceActionsCard, footerWidget};
+        deviceActionsCard};
     connect(expandButton_, &QPushButton::toggled, this, &MainWindow::expandVideo);
     for (auto *surface : QList<VideoSurface *>{meetingLocalVideo_, meetingShareVideo_} + meetingRemoteVideos_)
     {
@@ -1372,15 +1366,13 @@ MainWindow::MainWindow(const QString &serverUrl, const QString &roomId, const QS
     }
     qApp->installEventFilter(this);
 
-    connect(workspaceButton, &QPushButton::clicked, pages, [pages, pageTitle, pageSubtitle] {
+    connect(workspaceButton, &QPushButton::clicked, pages, [pages, pageTitle] {
         pages->setCurrentIndex(0);
         pageTitle->setText(QStringLiteral("协作工作台"));
-        pageSubtitle->setText(QStringLiteral("连接彼此的桌面，专注眼前的协作。"));
     });
-    connect(diagnosticsButton, &QPushButton::clicked, pages, [pages, diagnostics, pageTitle, pageSubtitle] {
+    connect(diagnosticsButton, &QPushButton::clicked, pages, [pages, diagnostics, pageTitle] {
         pages->setCurrentWidget(diagnostics);
         pageTitle->setText(QStringLiteral("运行诊断"));
-        pageSubtitle->setText(QStringLiteral("查看运行环境、设备状态与会话事件。"));
     });
     connect(joinButton_, &QPushButton::clicked, this, [this] {
         using State = zjdesk::SessionCoordinator::State;
@@ -1556,19 +1548,26 @@ void MainWindow::enableNetworkSetup()
     panel->setObjectName("startupNetworkPanel");
     auto *layout = new QVBoxLayout(panel);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
-    layout->addWidget(text(QStringLiteral("对端设备"), "networkLabel"));
+    layout->setSpacing(10);
+    auto *networkHeader = new QHBoxLayout;
+    networkHeader->setSpacing(14);
+    networkHeader->addWidget(text(QStringLiteral("对端设备"), "sectionTitle"));
+    networkStatus_ = text({}, "networkStatus");
+    networkStatus_->setWordWrap(true);
+    networkHeader->addWidget(networkStatus_, 1);
+    layout->addLayout(networkHeader);
     QSettings settings(QSettings::IniFormat, QSettings::UserScope, "ZJdesk", "network");
     networkPeer_ = new QComboBox;
     networkPeer_->setObjectName("networkPeerAddress");
     networkPeer_->setAccessibleName(QStringLiteral("最近连接的对端设备"));
-    networkPeer_->setMinimumWidth(230);
+    networkPeer_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    networkPeer_->setMinimumWidth(210);
     networkPeer_->setMaximumWidth(360);
     networkPeer_->setPlaceholderText(QStringLiteral("请先添加对端设备"));
     refreshNetworkPeerHistory();
     auto *inputRow = new QHBoxLayout;
     inputRow->setSpacing(10);
-    inputRow->addWidget(networkPeer_);
+    inputRow->addWidget(networkPeer_, 2);
     auto *addPeer = new QPushButton(QStringLiteral("添加设备"));
     addPeer->setObjectName("addPeerDevice");
     inputRow->addWidget(addPeer);
@@ -1582,21 +1581,15 @@ void MainWindow::enableNetworkSetup()
     remoteConnectButton_->setObjectName("remoteConnectButton");
     remoteConnectButton_->setToolTip(QStringLiteral("连接服务后，点击此按钮请求控制对端电脑"));
     inputRow->addWidget(remoteConnectButton_);
-    inputRow->addStretch();
+    inputRow->addStretch(1);
     connect(remoteConnectButton_, &QPushButton::clicked, this, [this] {
         if (networkSetup_.verified()) session_.connectRemoteIp();
     });
-    layout->addLayout(inputRow);
-    auto *help = text(QStringLiteral("选择设备后先连接 Tailscale，再自动选择局域网或 Tailscale。"), "networkHelp");
-    help->setWordWrap(true);
-    help->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(help);
-    networkStatus_ = text({}, "networkStatus");
-    networkStatus_->setWordWrap(true);
-    layout->addWidget(networkStatus_);
+    networkPeer_->setToolTip(QStringLiteral("先通过 Tailscale 发现设备，局域网可用时优先直连。"));
     mobileHostButton_ = new QPushButton(QStringLiteral("允许 Android 连接"));
     mobileHostButton_->setObjectName("mobileHostButton");
-    layout->addWidget(mobileHostButton_, 0, Qt::AlignLeft);
+    inputRow->addWidget(mobileHostButton_);
+    layout->addLayout(inputRow);
     mobileHostStatus_ = text({}, "mobileHostStatus");
     mobileHostStatus_->setWordWrap(true);
     mobileHostStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -1619,7 +1612,6 @@ void MainWindow::enableNetworkSetup()
             networkSetup_.useVerifiedConfiguration(configuration);
             networkVerifying_ = false;
             serverEdit_->setText(configuration.serverUrl.toString());
-            networkPeer_->setStyleSheet(QString());
             networkPeer_->setProperty("networkInvalid", false);
             const bool overlay = QHostAddress(configuration.peerAddress()).isInSubnet(QHostAddress("100.64.0.0"), 10);
             networkStatus_->setText(QStringLiteral("%1 · %2").arg(networkPeer_->currentText(),
@@ -1653,7 +1645,6 @@ void MainWindow::verifyStartupPeer()
     networkSetup_.cancel();
     session_.clearPeerProfile();
     networkVerifying_ = true;
-    networkPeer_->setStyleSheet(QString());
     networkPeer_->setProperty("networkInvalid", false);
     if (networkStatus_)
     {
@@ -1729,11 +1720,10 @@ void MainWindow::invalidateNetworkSetup()
     session_.clearPeerProfile();
     networkVerifying_ = false;
     const bool empty = networkPeer_->currentIndex() < 0;
-    networkPeer_->setStyleSheet(empty ? QStringLiteral("QComboBox#networkPeerAddress { border: 2px solid #dc3545; }") : QString());
     networkPeer_->setProperty("networkInvalid", empty);
     if (networkStatus_)
     {
-        networkStatus_->setText(empty ? QStringLiteral("请先添加对端设备") : QStringLiteral("未连接"));
+        networkStatus_->setText(empty ? QStringLiteral("使用 Tailscale IPv4 添加电脑") : QStringLiteral("未连接"));
         networkStatus_->setToolTip(QStringLiteral("选择设备后自动连接并判断线路，连接成功后可使用远控和会议。"));
     }
     refreshSession();
@@ -1800,7 +1790,11 @@ void MainWindow::showPeerSetup(bool required)
     dialog->setWindowModality(Qt::WindowModal);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     auto *layout = new QVBoxLayout(dialog);
-    auto *help = text(QStringLiteral("首次使用请在一端输入对端 Tailscale IP。连接后自动获取设备名称和局域网地址，另一端自动完成配置。"));
+    dialog->setMinimumWidth(420);
+    layout->setContentsMargins(26, 24, 26, 24);
+    layout->setSpacing(12);
+    layout->addWidget(text(QStringLiteral("添加对端设备"), "settingsTitle"));
+    auto *help = text(QStringLiteral("输入对方电脑的 Tailscale IPv4 地址。连接后将自动获取设备名称和局域网地址，并在另一端完成配置。"), "muted");
     help->setWordWrap(true);
     layout->addWidget(help);
     auto *address = new Ipv4AddressEdit(dialog);
@@ -1811,6 +1805,7 @@ void MainWindow::showPeerSetup(bool required)
     layout->addWidget(error);
     auto *connectButton = new QPushButton(QStringLiteral("保存并连接"), dialog);
     connectButton->setObjectName("confirmPeerDevice");
+    connectButton->setProperty("role", "primary");
     layout->addWidget(connectButton);
     connect(connectButton, &QPushButton::clicked, dialog, [this, dialog, address, error] {
         zjdesk::PeerProfile profile{"peer", {}, address->address()};

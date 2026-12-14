@@ -4556,6 +4556,16 @@ sys.stdout.buffer.write(data)
             QVERIFY2(settings->rect().contains(QRect(widget->mapTo(settings, QPoint()), widget->size())), name);
         }
         QVERIFY(settings->grab().save("output/ui-meeting-settings.png"));
+        auto *scroll = settings->findChild<QScrollArea *>("settingsScroll");
+        auto *savePeer = settings->findChild<QPushButton *>("savePeerProfile");
+        auto *done = settings->findChild<QPushButton *>("settingsDone");
+        QVERIFY(scroll && savePeer && done);
+        settings->resize(580, 420);
+        QTRY_VERIFY(scroll->verticalScrollBar()->maximum() > 0);
+        scroll->ensureWidgetVisible(savePeer);
+        QTRY_VERIFY(scroll->viewport()->rect().contains(QRect(savePeer->mapTo(scroll->viewport(), QPoint()), savePeer->size())));
+        QVERIFY(settings->rect().contains(QRect(done->mapTo(settings, QPoint()), done->size())));
+        QVERIFY(!scroll->isAncestorOf(done));
         QVERIFY(window.findChild<QLineEdit *>("meetingServerAddress")->isHidden());
         settings->hide();
         // UI fixtures cover the future roster boundary, without adding fake room members.
@@ -4794,6 +4804,9 @@ sys.stdout.buffer.write(data)
 
         // Destroy a window during an active call, without explicitly hanging up or leaving first.
         // Its coordinator emits cleanup signals after MainWindow's derived members are destroyed.
+        // Bob's Leave button returned him to remote access. End it before joining directly.
+        QTRY_VERIFY(bob.session_.remoteAccess());
+        bob.session_.leave();
         for (auto *window : {&alice, &bob})
         {
             QVERIFY(window->session_.setConferenceDevices({"test", "test", "test"}));

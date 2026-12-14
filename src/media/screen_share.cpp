@@ -1,5 +1,6 @@
 #include "screen_share.h"
 #include "share_quality.h"
+#include "wan_scene_change.h"
 #include "congestion_budget.h"
 #include "test_frame_marker.h"
 #include <QElapsedTimer>
@@ -127,6 +128,9 @@ public:
                     if (entry.ip() == verifiedLocal && entry.prefixLength() >= 0)
                         wideArea = wideArea || !verifiedPeer.isInSubnet(verifiedLocal, entry.prefixLength());
         lowBandwidth_ = conservative || wideArea;
+        wanVp9_ = sender && wideArea && !conservative;
+        sceneChange_ = WanSceneChange(mobilePeer);
+        quantizerFloor_ = sceneChange_.normalFloor();
         quality_ = ShareQuality(nativeSize, automatic_ ? maximumFps : targetFps,
             ShareQuality::MinimumFps, conservative ? ShareQuality::Mode::LowBandwidth
                 : wideArea ? ShareQuality::Mode::WideArea : ShareQuality::Mode::Local);
@@ -415,11 +419,10 @@ public:
             gst_object_unref(capture);
         }
         if (sender && !hardwareEncoder_)
-            g_object_set(codec, "threads", guint(qBound(1, QThread::idealThreadCount() / 2, 8)),
-                "target-bitrate", encoderBudget(), "keyframe-max-dist", targetFps_ * 5, nullptr);
+            g_object_set(codec, "threads", guint(qBound(1, QThread::idealThreadCount() / 2, 8)), nullptr);
         auto *inputPad = gst_element_get_static_pad(codec, "sink");
         gst_pad_add_probe(inputPad, GST_PAD_PROBE_TYPE_BUFFER,
-            [](GstPad *, GstPadProbeInfo *info, gpointer data) {
+            [](GstPad *pad, GstPadProbeInfo *info, gpointer data) {
                 auto *worker = static_cast<ScreenShareWorker *>(data);
                 // Drop complete raw frames only when the pacer has over 100 ms of data.
                 // Encoded reference frames and their RTP fragments are never discarded here.
@@ -428,7 +431,10 @@ public:
                     ++worker->droppedBeforeEncode_;
                     return GST_PAD_PROBE_DROP;
                 }
-                const auto pts = GST_BUFFER_PTS(GST_PAD_PROBE_INFO_BUFFER(info));
+                auto *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+                if (worker->wanVp9_)
+                    worker->limitSceneChange(pad, buffer);
+                const auto pts = GST_BUFFER_PTS(buffer);
                 const auto now = FrameTiming::nowNs();
                 QMutexLocker lock(&worker->codecMutex_);
                 const auto captured = worker->captureOutputs_.find(pts);
@@ -634,11 +640,17 @@ public:
             else if (sender_ && action == "stats" && payload.value("revision").toInt() == revision_)
             {
                 const bool previousFeedbackFresh = feedbackClock_.isValid() && feedbackClock_.elapsed() < 5000;
-                peerFps_ = payload.value("fps").toDouble(-1);
+                // A profile change invalidates the previous revision's feedback clock.
+                const bool timelyBacklog = feedbackClock_.isValid() ? previousFeedbackFresh
+                    : profileClock_.elapsed() < 5000;
+                const auto receivedPackets = payload.value("packetsReceived").toInteger(-1);
+                const auto lostPackets = payload.value("packetsLost").toInteger(-1);
+                // ICE negotiation can outlast the first receiver statistics window.
+                const bool awaitingRtp = wanVp9_ && receivedPackets == 0 && lostPackets == 0;
+                peerFps_ = awaitingRtp ? -1 : payload.value("fps").toDouble(-1);
                 peerBacklogMs_ = payload.value("backlogMs").toDouble(-1);
                 feedbackClock_.restart();
-                if (quality_.observeNetwork(payload.value("packetsReceived").toInteger(-1),
-                        payload.value("packetsLost").toInteger(-1), transportExcessMs_))
+                if (quality_.observeNetwork(receivedPackets, lostPackets, transportExcessMs_))
                 {
                     profile_ = quality_.profile();
                     auto *encoder = gst_bin_get_by_name(GST_BIN(pipeline_), "encoder");
@@ -654,9 +666,9 @@ public:
                 if (automatic_)
                 {
                     const bool emergency = quality_.observeWanFeedback(encoderBudget(),
-                        payload.value("packetsReceived").toInteger(-1) > 0 ? peerFps_ : -1, previousFeedbackFresh);
+                        receivedPackets > 0 ? peerFps_ : -1, previousFeedbackFresh);
                     const bool wasDraining = quality_.draining();
-                    const bool backlogChanged = quality_.observeBacklog(peerBacklogMs_, peerFps_);
+                    const bool backlogChanged = quality_.observeBacklog(peerBacklogMs_, peerFps_, timelyBacklog);
                     const bool drainStateChanged = wasDraining != quality_.draining();
                     const double reportedMaximum = payload.value("maximumFps").toDouble(-1);
                     const bool limitChanged = reportedMaximum >= 5 && reportedMaximum <= 240
@@ -1079,6 +1091,29 @@ private:
         unconstrained.bitrateLimit = 0;
         return 8 + qBound(0, (unconstrained.bitrate() - encoderBudget()) * 8 / unconstrained.bitrate(), 8);
     }
+    void limitSceneChange(GstPad *pad, GstBuffer *buffer)
+    {
+        // A single screen-sized delta can exceed the pacer's entire queue budget.
+        // Raise the quantizer floor at the cut and let subsequent frames refine text.
+        auto *caps = gst_pad_get_current_caps(pad);
+        if (!caps)
+            return;
+        GstVideoInfo info;
+        const bool valid = gst_video_info_from_caps(&info, caps);
+        gst_caps_unref(caps);
+        GstVideoFrame frame;
+        if (!valid || !gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ))
+            return;
+        const int floor = sceneChange_.quantizerFloor(GST_VIDEO_FRAME_COMP_DATA(&frame, 0),
+            GST_VIDEO_FRAME_COMP_STRIDE(&frame, 0), {info.width, info.height}, FrameTiming::nowNs() / 1000000);
+        gst_video_frame_unmap(&frame);
+        if (floor == quantizerFloor_)
+            return;
+        auto *encoder = gst_pad_get_parent_element(pad);
+        g_object_set(encoder, "min-quantizer", floor, nullptr);
+        gst_object_unref(encoder);
+        quantizerFloor_ = floor;
+    }
     QString encoderPipeline() const
     {
         if (hardwareEncoder_)
@@ -1088,12 +1123,16 @@ private:
                 "min-force-key-unit-interval=500000000")
                 .arg(hardwareQuantizer())
                 .arg(qMin(1024, profile_.fps * 5));
+        // WAN receivers request a refresh with RTCP PLI. Periodic full-screen
+        // refreshes can overflow the uplink even when the average bitrate fits.
+        const auto keyframes = wanVp9_ ? QString("keyframe-mode=disabled min-quantizer=%1").arg(sceneChange_.normalFloor())
+            : QString("keyframe-max-dist=%1 min-quantizer=0").arg(profile_.fps * 5);
         return QString("videoconvert ! video/x-raw,format=%3,colorimetry=1:3:5:1 ! "
             "vp9enc name=encoder deadline=1 cpu-used=8 threads=4 row-mt=true tile-columns=2 lag-in-frames=0 "
-            "end-usage=cbr min-quantizer=0 max-quantizer=%4 "
+            "end-usage=cbr max-quantizer=%4 "
             "buffer-size=300 buffer-initial-size=150 buffer-optimal-size=150 max-intra-bitrate=%5 "
-            "min-force-key-unit-interval=500000000 target-bitrate=%1 keyframe-max-dist=%2")
-            .arg(encoderBudget()).arg(profile_.fps * 5).arg(lowBandwidth_ ? "I420" : "Y444")
+            "min-force-key-unit-interval=500000000 target-bitrate=%1 %2")
+            .arg(encoderBudget()).arg(keyframes).arg(lowBandwidth_ ? "I420" : "Y444")
             .arg(lowBandwidth_ ? 56 : 8).arg(lowBandwidth_ ? 300 : 1000);
     }
     void selectEncoder()
@@ -1228,7 +1267,11 @@ private:
             g_object_set(encoder, "qp", guint(hardwareQuantizer()),
                 "key-int-max", guint(qMin(1024, profile_.fps * 5)), nullptr);
         else
-            g_object_set(encoder, "target-bitrate", encoderBudget(), "keyframe-max-dist", profile_.fps * 5, nullptr);
+        {
+            g_object_set(encoder, "target-bitrate", encoderBudget(), nullptr);
+            if (!wanVp9_)
+                g_object_set(encoder, "keyframe-max-dist", profile_.fps * 5, nullptr);
+        }
         gst_object_unref(encoder);
         ++revision_;
         return true;
@@ -1799,6 +1842,9 @@ private:
     ShareProfile profile_;
     bool automatic_ = true;
     bool lowBandwidth_ = false;
+    bool wanVp9_ = false;
+    WanSceneChange sceneChange_;
+    int quantizerFloor_ = 0;
     bool markerSource_ = false;
     std::atomic<quint64> markerValue_{0};
     int requestedLatencyMs_ = -1;

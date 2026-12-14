@@ -100,7 +100,8 @@ function Get-NetAdapter {
 function Get-Process {
     param($Name, $ErrorAction)
     if (($Name -join ',') -ne 'zjdesk,zjdesk-server') { throw 'Unexpected process selection.' }
-    if ($Scenario -in @('RestartBusy', 'RestartWindowsFail', 'RestartWaitFail', 'RestartLegacyLock')) {
+    if ($Scenario -in @('RestartBusy', 'RestartWindowsFail', 'RestartWaitFail', 'RestartLegacyLock',
+            'RestartPreflightFail', 'RestartPreflightTimeout')) {
         foreach ($index in 1, 2) {
             $process = [pscustomobject]@{ Id = 100 + $index; ProcessName = $Name[$index - 1]; HasExited = $false }
             $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value {
@@ -126,6 +127,7 @@ function ssh {
     if ($args -notcontains '-n') { throw 'SSH calls must not read the inherited console stdin; pass -n.' }
     $command = $args[-1]
     if ($Scenario -eq 'CrossNetwork' -and $args[-2] -ne 'orbbec@100.87.60.58') { throw 'Cross-network SSH must use Tailscale.' }
+    if ($Scenario -eq 'CrossNetwork' -and $args -notcontains 'ConnectTimeout=30') { throw 'Tailscale needs a longer handshake timeout.' }
     if ($Scenario -eq 'PreferTailscale' -and $args[-2] -ne 'orbbec@100.87.60.58') { throw 'Tailscale preference must SSH to the Tailscale target first.' }
     if ($Scenario -eq 'CrossNetwork' -and $command -like '*nohup env*' -and
         -not $command.Contains("ZJDESK_WEBRTC_LOCAL_ADDRESS='100.87.60.58'")) { throw 'Linux media must bind to Tailscale.' }
@@ -158,7 +160,14 @@ function ssh {
         }
         return
     }
-    if ($command -like 'test -d *' -and $Scenario -eq 'RestartPreflightFail') { $global:LASTEXITCODE = 1 }
+    if ($command -like 'test -d *') {
+        $script:preflightAttempts++
+        if ($Scenario -eq 'RestartPreflightFail') { $global:LASTEXITCODE = 1 }
+        if ($Scenario -eq 'RestartPreflightTimeout' -or ($Scenario -eq 'CrossNetwork' -and $script:preflightAttempts -eq 1)) {
+            $global:LASTEXITCODE = 255
+            Write-Host 'Connection timed out during banner exchange'
+        }
+    }
     if ($command -like '*pkill -KILL*') {
         if (-not $command.Contains("pkill -KILL -u `$uid -x 'zjdesk|zjdesk-server'")) { throw 'Linux shutdown must select exact application names and the SSH user.' }
         if ($command -like '*pkill -f*') { throw 'Shutdown must not match arbitrary command lines.' }
@@ -186,7 +195,10 @@ function ssh {
         else { 'LEGACY' }
     }
 }
-function scp { $global:LASTEXITCODE = 0 }
+function scp {
+    if ($Scenario -eq 'CrossNetwork' -and $args -notcontains 'ConnectTimeout=30') { throw 'Tailscale SCP needs the longer handshake timeout.' }
+    $global:LASTEXITCODE = 0
+}
 function powershell.exe {
     if ($args -notcontains '-SkipTests' -or $args -notcontains '-Deploy') { throw 'Windows build must deploy and skip tests.' }
     Write-Host 'WINDOWS_BUILD_OK'
@@ -302,6 +314,7 @@ $cases = @(
     @{ Name = 'RestartLinuxFail'; ExitCode = 1; Expected = 'Could not force-stop Linux ZJdesk instances.' },
     @{ Name = 'RestartPortBusy'; ExitCode = 1; Expected = 'Linux port 8765 is still in use after stopping ZJdesk.' },
     @{ Name = 'RestartPreflightFail'; ExitCode = 1; Expected = 'Linux SSH, desktop, project directory or media address is unavailable.' },
+    @{ Name = 'RestartPreflightTimeout'; ExitCode = 1; Expected = 'Linux SSH connection failed during preflight.' },
     @{ Name = 'RestartBuild'; ExitCode = 0; Expected = 'LAUNCH_ADDRESS=10.11.42.57;SERVER=ws://127.0.0.1:8765' },
     @{ Name = 'RestartLegacyLock'; ExitCode = 0; Expected = 'Stopping the previous Windows instance and waiting for the launcher lock...' },
     @{ Name = 'RestartActiveBuild'; ExitCode = 1; Expected = 'Another build or launch is already running.' },
@@ -320,8 +333,10 @@ foreach ($case in $cases) {
     if ($case.Name -in @('LinuxFail', 'WindowsFail', 'SyncFail') -and
         -not (Test-Path -LiteralPath (Join-Path $testRoot 'build/start-both/build-incomplete'))) { $invalidBuildFlow = $true }
     $invalidRestart = ($case.Name -like 'Restart*' -and $case.ExitCode -eq 1 -and $output.Contains('LAUNCH_ADDRESS=')) -or
-        ($case.Name -in @('RestartWindowsFail', 'RestartWaitFail', 'RestartPreflightFail', 'RestartActiveBuild') -and $output.Contains('LINUX_STOPPED')) -or
-        ($case.Name -eq 'RestartPreflightFail' -and $output.Contains('WINDOWS_STOPPED=')) -or
+        ($case.Name -in @('RestartWindowsFail', 'RestartWaitFail', 'RestartActiveBuild') -and $output.Contains('LINUX_STOPPED')) -or
+        ($case.Name -in @('RestartPreflightFail', 'RestartPreflightTimeout') -and ($output.Contains('WINDOWS_STOPPED=') -or $output.Contains('LINUX_STOPPED'))) -or
+        ($case.Name -eq 'RestartPreflightFail' -and $output.Contains('Retrying Linux SSH preflight')) -or
+        ($case.Name -in @('CrossNetwork', 'RestartPreflightTimeout') -and ([regex]::Matches($output, 'Retrying Linux SSH preflight')).Count -ne 1) -or
         ($case.Name -eq 'RestartBusy' -and (-not $output.Contains('WINDOWS_STOPPED=101') -or -not $output.Contains('LINUX_STOPPED') -or -not $output.Contains('LAUNCH_ADDRESS='))) -or
         ($case.Name -eq 'RestartLegacyLock' -and (-not $output.Contains('WINDOWS_STOPPED=101') -or -not $output.Contains('LAUNCH_ADDRESS='))) -or
         ($case.Name -eq 'RestartBuild' -and ($output.IndexOf('LINUX_STOPPED') -lt 0 -or $output.IndexOf('LINUX_STOPPED') -gt $output.IndexOf('SNAPSHOT_VERIFY=False')))

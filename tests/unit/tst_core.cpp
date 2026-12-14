@@ -7,6 +7,7 @@
 #include "remote-control/input_receiver.h"
 #include "session/session_coordinator.h"
 #include "media/share_quality.h"
+#include "media/wan_scene_change.h"
 #include "media/congestion_budget.h"
 #include "media/test_frame_marker.h"
 #include <QFile>
@@ -23,6 +24,58 @@ class CoreTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void desktopSceneChangeRefinesTextWithoutALosslessBurst()
+    {
+        zjdesk::WanSceneChange scene;
+        QImage plane(1920, 1080, QImage::Format_Grayscale8);
+        const auto floor = [&](qint64 ms) {
+            return scene.quantizerFloor(plane.constBits(), plane.bytesPerLine(), plane.size(), ms);
+        };
+        plane.fill(240);
+        QCOMPARE(floor(0), 2);
+        plane.fill(20);
+        QCOMPARE(floor(100), 44);
+        QCOMPARE(floor(450), 23);
+        QCOMPARE(floor(800), 2);
+        QCOMPARE(floor(1800), 2);
+    }
+
+    void mobileSceneChangeOnlyLimitsLargeTransitions()
+    {
+        zjdesk::WanSceneChange scene(true);
+        QImage plane(1918, 1080, QImage::Format_Grayscale8);
+        const auto floor = [&](qint64 nowMs) {
+            return scene.quantizerFloor(plane.constBits(), plane.bytesPerLine(), plane.size(), nowMs);
+        };
+        plane.fill(240);
+        QCOMPARE(floor(0), 12);
+        plane.fill(230);
+        QCOMPARE(floor(16), 12);
+        QPainter painter(&plane);
+        painter.fillRect(0, 0, 80, plane.height(), Qt::black);
+        painter.end();
+        QCOMPARE(floor(33), 12);
+        plane.fill(20);
+        QCOMPARE(floor(50), 56);
+        QCOMPARE(floor(550), 41);
+        QCOMPARE(floor(1550), 12);
+        plane.fill(240);
+        QCOMPARE(floor(1600), 56);
+        for (int i = 1; i <= 15; ++i)
+        {
+            plane.fill(i % 2 ? 20 : 240);
+            QCOMPARE(floor(1600 + i * 100), qMax(12, 56 - 3 * i));
+            QCOMPARE(floor(1610 + i * 100), qMax(12, 56 - 3 * i));
+        }
+        plane.fill(240);
+        QCOMPARE(floor(3400), 56);
+        plane = plane.scaled(640, 360);
+        plane.fill(20);
+        QCOMPARE(floor(3420), 12);
+        plane.fill(240);
+        QCOMPARE(floor(3440), 56);
+    }
+
     void latencyFrameMarkerRejectsDamageAndPreservesEpoch()
     {
         QImage image(640, 480, QImage::Format_RGB888);
@@ -197,6 +250,45 @@ private slots:
             QCOMPARE(quality.observe(24, 24), !limited);
             QCOMPARE(quality.profile().fps, limited ? 24 : 30);
             QCOMPARE(quality.profile().size, QSize(1920, 1080));
+        }
+    }
+
+    void wanBriefBacklogDoesNotLockTheSenderAtDrainSpeed()
+    {
+        using Quality = zjdesk::ShareQuality;
+        for (const bool limited : {false, true})
+        {
+            Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+            QVERIFY(!quality.observeBacklog(17, 54.96));
+            QVERIFY(!quality.observeBacklog(84, 49.99));
+            QVERIFY(quality.observeBacklog(292, 25.92));
+            QCOMPARE(quality.profile().fps, 24);
+            if (limited) quality.limitMaximumFps(50);
+            QVERIFY(quality.observeBacklog(15, 23.90));
+            QCOMPARE(quality.profile().fps, limited ? 50 : 60);
+            QVERIFY(!quality.observeBacklog(15, quality.profile().fps));
+            QVERIFY(quality.observeBacklog(300, 26));
+            QVERIFY(!quality.observeBacklog(160, 24));
+            QVERIFY(!quality.observeBacklog(15, 24));
+            QCOMPARE(quality.profile().fps, 24);
+        }
+    }
+
+    void wanDrainRecoveryRequiresTimelyFeedback()
+    {
+        using Quality = zjdesk::ShareQuality;
+        for (const bool timely : {false, true})
+        {
+            Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+            quality.observeWanFeedback(8294400, 60, true);
+            QVERIFY(!quality.observeBacklog(10, 60));
+            quality.observeWanFeedback(8294400, 26, true);
+            QVERIFY(quality.observeBacklog(300, 26));
+            QCOMPARE(quality.profile().fps, 24);
+            quality.observeWanFeedback(4147200, 24, false);
+            QCOMPARE(quality.observeBacklog(15, 24, timely), timely);
+            QVERIFY(!quality.draining());
+            QCOMPARE(quality.profile().fps, timely ? 60 : 24);
         }
     }
 
@@ -622,6 +714,123 @@ private slots:
         Quality local(QSize(1920, 1080));
         for (int i = 0; i < 4; ++i) QVERIFY(!local.observeWanFeedback(102400, 0, true));
         QCOMPARE(local.profile().fps, 60);
+    }
+
+    void wanStallCanRecoverUnderAnExplicitGccCap()
+    {
+        using Quality = zjdesk::ShareQuality;
+        Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        QVERIFY(!quality.observeWanFeedback(102400, 0, false));
+        QVERIFY(quality.observeWanFeedback(102400, 0, true));
+        // A 512 kbps GCC cap leaves at most 409.6 kbps for the encoder.
+        for (int i = 0; i < 20 && quality.profile().fps == 5; ++i)
+        {
+            quality.observeWanFeedback(409600, 5, i != 0);
+            quality.observe(5, 5);
+        }
+        QCOMPARE(quality.profile().size, QSize(640, 360));
+        QCOMPARE(quality.profile().fps, 10);
+    }
+
+    void wanRecoveryUsesFreshFeedbackAndHonorsTheDisplayCeiling()
+    {
+        using Quality = zjdesk::ShareQuality;
+        for (const bool limited : {false, true})
+        {
+            Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+            QVERIFY(!quality.observeWanFeedback(102400, 0, false));
+            QVERIFY(quality.observeWanFeedback(102400, 0, true));
+            if (limited) quality.limitMaximumFps(50);
+            qint64 packets = 0;
+            const int steps = limited ? 12 : 13;
+            for (int step = 0; step < steps; ++step)
+            {
+                const auto current = quality.profile();
+                for (int i = 0; i < 3; ++i)
+                {
+                    quality.observeNetwork(packets += 500, 0, 10);
+                    QVERIFY(!quality.observeWanFeedback(current.bitrate(), current.fps, i != 0));
+                }
+                if (current.fps != 50)
+                    for (int i = 0; i < 2; ++i) QVERIFY(!quality.observe(current.fps, current.fps));
+                QVERIFY(quality.observe(current.fps, current.fps));
+            }
+            QCOMPARE(quality.profile().size, QSize(1920, 1080));
+            QCOMPARE(quality.profile().fps, limited ? 50 : 60);
+            for (int i = 0; i < 20; ++i) QVERIFY(!quality.observe(60, 60));
+        }
+    }
+
+    void wanFinalStepUsesReportsFromSettlePeriod()
+    {
+        using Quality = zjdesk::ShareQuality;
+        Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        QVERIFY(!quality.observe(20, 20));
+        QVERIFY(quality.observe(20, 20));
+        QCOMPARE(quality.profile().fps, 50);
+        for (int i = 1; i <= 3; ++i)
+        {
+            quality.observeNetwork(i * 500, 0, 10);
+            quality.observeWanFeedback(quality.profile().bitrate(), 50, i > 1);
+        }
+        QVERIFY(!quality.observe(44, 50));
+        QVERIFY(quality.observe(50, 50));
+        QCOMPARE(quality.profile().fps, 60);
+    }
+
+    void wanFifthHealthyReportCountsTowardsFastRecovery()
+    {
+        using Quality = zjdesk::ShareQuality;
+        Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        QVERIFY(!quality.observe(20, 20));
+        QVERIFY(quality.observe(20, 20));
+        const int budget = quality.profile().bitrate();
+        for (int i = 0; i < 3; ++i) quality.observeNetwork(-1, -1, 300);
+        QVERIFY(quality.profile().bitrate() < budget);
+        for (int i = 1; i <= 7; ++i)
+        {
+            quality.observeNetwork(i * 500, 0, 10);
+            quality.observeWanFeedback(quality.profile().bitrate(), 50, i > 1);
+            QCOMPARE(quality.observe(50, 50), i == 7);
+        }
+        QCOMPARE(quality.profile().fps, 60);
+    }
+
+    void wanRecoveryRejectsExpiredFeedbackAndPersistentLoss()
+    {
+        using Quality = zjdesk::ShareQuality;
+        Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        QVERIFY(!quality.observe(20, 20));
+        QVERIFY(quality.observe(20, 20));
+        for (int i = 1; i <= 24; ++i)
+        {
+            quality.observeNetwork(i * 500, i <= 4 ? 0 : (i - 4) * 20, 10);
+            quality.observeWanFeedback(quality.profile().bitrate(), 50, i > 4);
+            QVERIFY(!quality.observe(50, 50));
+        }
+        QCOMPARE(quality.profile().fps, 50);
+        quality.observeNetwork(12500, 400, 10);
+        quality.observeWanFeedback(quality.profile().bitrate(), 50, true);
+        for (int i = 0; i < 20; ++i) QVERIFY(!quality.observe(50, -1));
+        Quality legacy(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        QVERIFY(!legacy.observe(20, -1));
+        QVERIFY(legacy.observe(20, -1));
+        for (int i = 0; i < 15; ++i) legacy.observe(50, -1);
+        QCOMPARE(legacy.profile().fps, 60);
+    }
+
+    void wanSoftBitrateLimitRecoversWithSustainedHealthyFeedback()
+    {
+        using Quality = zjdesk::ShareQuality;
+        Quality quality(QSize(1920, 1080), 60, 24, Quality::Mode::WideArea);
+        const int initial = quality.profile().bitrate();
+        for (int i = 0; i < 100; ++i) quality.observeNetwork(-1, -1, 300);
+        QCOMPARE(quality.profile().bitrate(), 128000);
+        for (int i = 0; i < 4; ++i) QVERIFY(!quality.observeNetwork(-1, -1, 10));
+        QVERIFY(quality.observeNetwork(-1, -1, 10));
+        QCOMPARE(quality.profile().bitrate(), 228000);
+        for (int i = 0; i < 45; ++i) quality.observeNetwork(-1, -1, 10);
+        QCOMPARE(quality.profile().bitrate(), initial);
     }
 
     void wideAreaBudgetStartsConservativelyAndHonorsExplicitCap()

@@ -169,6 +169,8 @@ int main(int argc, char **argv)
                 {"intervalSeconds", stats.intervalSeconds},
                 {"height", stats.size.height()}, {"fps", stats.deliveredFps}, {"targetFps", stats.targetFps},
                 {"mbps", stats.networkMbps}, {"codec", stats.codec}, {"transport", stats.transport},
+                {"keyframes", qint64(stats.keyframes)}, {"maxKeyframeBytes", qint64(stats.maxKeyframeBytes)},
+                {"maxEncodedFrameBytes", qint64(stats.maxEncodedFrameBytes)},
                 {"processedFps", stats.processedFps}, {"packetsLost", stats.packetsLost},
                 {"jitterMs", stats.jitterMs}, {"controlRttMs", stats.controlRttMs},
                 {"transportExcessMs", stats.transportExcessMs}, {"peerFps", stats.peerFps},

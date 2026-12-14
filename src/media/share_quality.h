@@ -44,7 +44,7 @@ public:
     static constexpr double DrainBacklogMs = 250;
     // 排空判定留迟滞：队列贴着阈值时不要每个窗口来回切档。
     static constexpr double ReleaseBacklogMs = 120;
-    bool observeBacklog(double backlogMs, double receiverFps = -1);
+    bool observeBacklog(double backlogMs, double receiverFps = -1, bool timely = true);
     // 排水期间常规阶梯必须冻结：低帧率是主动选择，不是能力不足。
     bool draining() const
     {
@@ -62,8 +62,12 @@ private:
     int stableWindows_ = 0;
     bool draining_ = false;
     int drainCeilingFps_ = 0;
+    int preDrainFps_ = 0;
     bool wideArea_ = false;
     int stalledReports_ = 0;
+    int headroomReports_ = 0;
+    bool wanFeedbackSeen_ = false;
+    bool networkHealthy_ = true;
     bool holdingStallProfile_ = false;
     int maximumFpsLimit_ = 0;
     int bitrateLimit_ = 0;

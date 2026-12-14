@@ -189,35 +189,48 @@ void VideoSurface::paintGL()
             painter.fontMetrics().elidedText(caption_, Qt::ElideRight, nameRect.width()));
         return;
     }
-    QLinearGradient background(0, 0, width(), height());
-    background.setColorAt(0, QColor("#122333"));
-    background.setColorAt(1, QColor("#1a3845"));
+    QLinearGradient background(0, 0, 0, height());
+    background.setColorAt(0, QColor("#122b40"));
+    background.setColorAt(0.68, QColor("#174253"));
+    background.setColorAt(1, QColor("#277073"));
     painter.fillRect(rect(), background);
+    // 仅在等待画面绘制远山，使用归一化坐标适配预览区比例。
+    painter.save();
+    painter.scale(width(), height());
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor("#245766"));
+    painter.drawPolygon(QPolygonF{{0, .60}, {.09, .68}, {.14, .65}, {.29, .79}, {.44, .86},
+        {.64, .79}, {.75, .68}, {.81, .72}, {.94, .55}, {1, .59}, {1, 1}, {0, 1}});
+    painter.setBrush(QColor("#1b4657"));
+    painter.drawPolygon(QPolygonF{{0, .71}, {.07, .75}, {.16, .73}, {.29, .85}, {.47, .92},
+        {.61, .87}, {.76, .83}, {.88, .70}, {.93, .71}, {1, .65}, {1, 1}, {0, 1}});
+    painter.setBrush(QColor("#14384b"));
+    painter.drawPolygon(QPolygonF{{0, .82}, {.18, .88}, {.26, .87}, {.43, .96}, {.65, .94},
+        {.82, .89}, {.93, .81}, {1, .79}, {1, 1}, {0, 1}});
+    painter.restore();
     const bool compact = height() < 240;
     const QPointF center(width() / 2.0, height() / 2.0 - (compact ? 32 : 38));
     const qreal radius = compact ? qMin(30.0, height() / 6.0) : 52;
     QRadialGradient glow(center, radius * 4);
-    glow.setColorAt(0, QColor(73, 174, 157, 32));
+    glow.setColorAt(0, QColor(73, 216, 187, 54));
     glow.setColorAt(1, QColor(73, 174, 157, 0));
     painter.fillRect(rect(), glow);
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(QColor(130, 190, 185, 17), 1));
-    painter.drawEllipse(center, radius * 2.8, radius * 2.8);
-    painter.drawEllipse(center, radius * 1.9, radius * 1.9);
+    painter.setPen(QPen(QColor(141, 223, 210, 34), 1));
+    painter.drawEllipse(center, radius * 1.48, radius * 1.48);
     painter.save();
     painter.translate(center);
     painter.scale(radius / 52, radius / 52);
-    painter.setPen(QPen(QColor("#3c6974"), 1));
-    painter.setBrush(QColor("#1c3b49"));
-    painter.drawRoundedRect(QRectF(-52, -42, 104, 84), 20, 20);
-    painter.setPen(QPen(QColor("#93d6c5"), 2));
-    painter.setBrush(QColor("#254d58"));
-    painter.drawRoundedRect(QRectF(-30, -23, 60, 39), 5, 5);
-    painter.drawLine(QPointF(0, 17), QPointF(0, 25));
-    painter.drawLine(QPointF(-12, 25), QPointF(12, 25));
+    painter.setPen(QPen(QColor("#a1eee1"), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(QColor("#163c50"));
+    painter.drawRoundedRect(QRectF(-40, -29, 72, 47), 6, 6);
+    painter.drawLine(QPointF(-4, 19), QPointF(-4, 29));
+    painter.drawLine(QPointF(-19, 29), QPointF(11, 29));
+    painter.setBrush(QColor("#64ddc8"));
+    painter.setPen(QPen(QColor("#163c50"), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawPolygon(QPolygonF{{12, 0}, {44, 13}, {32, 17}, {41, 29}, {34, 34}, {25, 22}, {19, 33}});
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor("#93d6c5"));
-    painter.drawEllipse(QPointF(40, -30), 3, 3);
+    painter.drawEllipse(QPointF(55, -54), 3, 3);
     painter.restore();
     auto font = painter.font();
     font.setPointSize(compact ? 11 : 14);
@@ -230,7 +243,7 @@ void VideoSurface::paintGL()
     font.setPointSize(9);
     font.setBold(false);
     painter.setFont(font);
-    painter.setPen(QColor("#8eaeba"));
+    painter.setPen(QColor("#b7d2db"));
     painter.drawText(QRect(24, titleRect.bottom() + 6, width() - 48, compact ? 32 : 44),
                      Qt::AlignHCenter | Qt::TextWordWrap, caption_);
 }

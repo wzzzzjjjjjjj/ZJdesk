@@ -2,12 +2,15 @@ package com.zjdesk.remote;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.RectF;
-import android.graphics.SurfaceTexture;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
@@ -19,7 +22,8 @@ import android.view.Gravity;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
-import android.view.TextureView;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
@@ -40,13 +44,14 @@ import org.webrtc.EglBase;
 import org.webrtc.EglRenderer;
 import org.webrtc.GlRectDrawer;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.SoftwareVideoDecoderFactory;
+import org.webrtc.VideoDecoderFactory;
 
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class RemoteActivity extends Activity implements RemoteSession.Listener {
@@ -56,10 +61,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private static final String CONNECTION_HINT = "在电脑端选择「允许 Android 连接」";
     private enum Gesture { NONE, TAP, DRAG, TWO_FINGERS, ZOOM, SCROLL, PAN, IGNORE }
     private final AtomicInteger rendered = new AtomicInteger();
-    private final AtomicBoolean awaitingRenderCount = new AtomicBoolean();
     private final Set<Integer> pressedKeys = new HashSet<>();
     private final RectF videoBounds = new RectF();
-    private final Matrix videoTransform = new Matrix();
     private EglBase egl;
     private EglRenderer renderer;
     private PeerConnectionFactory factory;
@@ -72,7 +75,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private FrameLayout operationPage;
     private Button connectButton, rightButton;
     private TextView connectionStatus, quality, pictureStatus;
-    private TextureView video;
+    private FrameLayout video;
+    private SurfaceView videoSurface;
     private RemoteKeyboard remoteKeyboard;
     private boolean remoteImeVisible;
     private AlertDialog keyboardDialog;
@@ -80,7 +84,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     private volatile int videoWidth, videoHeight;
     private int pressedButton;
     private double lastX, lastY;
-    private long lastMove, lastReport, lastSurfaceTimestamp;
+    private long lastMove, lastReport;
     private int lastPresentedFrame, lastReportedFrame;
     private Gesture gesture = Gesture.NONE;
     private float touchSlop, downX, downY, span, midpointX, midpointY, wheelDistance;
@@ -95,10 +99,10 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         renderer.init(egl.getEglBaseContext(), EglBase.CONFIG_PLAIN, new GlRectDrawer());
         renderer.addRenderListener(time -> {
             rendered.incrementAndGet();
-            if (awaitingRenderCount.getAndSet(false)) runOnUiThread(this::checkPresentedFrame);
+            runOnUiThread(this::checkPresentedFrame);
         });
         factory = PeerConnectionFactory.builder()
-                .setVideoDecoderFactory(new DefaultVideoDecoderFactory(egl.getEglBaseContext()))
+                .setVideoDecoderFactory(videoDecoderFactory())
                 .createPeerConnectionFactory();
         buildView();
         session = new RemoteSession(factory, frame -> {
@@ -111,25 +115,44 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         }, this);
     }
 
+    private VideoDecoderFactory videoDecoderFactory() {
+        // The Goldfish virtual codec stalls on large VP9 screen updates at 1080p60.
+        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_VP9, 1920, 1080);
+        String decoder = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format);
+        if ("c2.goldfish.vp9.decoder".equals(decoder)) return new SoftwareVideoDecoderFactory();
+        return new DefaultVideoDecoderFactory(egl.getEglBaseContext());
+    }
+
     private void buildView() {
         touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
         FrameLayout root = new FrameLayout(this);
         connectionPage = new ScrollView(this);
         connectionPage.setFillViewport(true);
-        connectionPage.setBackgroundColor(0xffedf3f6);
+        getWindow().setStatusBarColor(0xff102335);
+        getWindow().setNavigationBarColor(0xff123442);
+        connectionPage.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xff102335, 0xff185462, 0xff123442}));
         FrameLayout center = new FrameLayout(this);
         connectionPage.addView(center);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setFocusableInTouchMode(true);
-        form.setPadding(dp(20), dp(24), dp(20), dp(24));
-        form.setBackground(panel(Color.WHITE, 20));
+        form.setPadding(dp(22), dp(26), dp(22), dp(22));
+        form.setBackground(panel(Color.WHITE, 24));
+        form.setElevation(dp(6));
         int screenWidth = getResources().getConfiguration().smallestScreenWidthDp;
         int formWidth = Math.min((screenWidth > 0 ? screenWidth : 360) - 32, 440);
         FrameLayout.LayoutParams formSize = new FrameLayout.LayoutParams(dp(formWidth), -2, Gravity.CENTER);
         formSize.setMargins(0, dp(16), 0, dp(16));
         center.addView(form, formSize);
 
+        TextView brand = new TextView(this);
+        brand.setText("ZJdesk");
+        brand.setTextColor(0xff117768);
+        brand.setTextSize(17);
+        brand.setTypeface(null, Typeface.BOLD);
+        brand.setPadding(0, 0, 0, dp(12));
+        form.addView(brand);
         TextView title = new TextView(this);
         title.setText("连接电脑");
         title.setTextColor(0xff122531);
@@ -138,11 +161,13 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         form.addView(title);
         connectionStatus = new TextView(this);
         connectionStatus.setText(CONNECTION_HINT);
+        connectionStatus.setTextColor(0xff516a7d);
+        connectionStatus.setPadding(0, dp(6), 0, dp(14));
         connectionStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         form.addView(connectionStatus);
 
-        label(form, "电脑");
         computers = new RadioGroup(this);
+        computers.setContentDescription("选择电脑");
         form.addView(computers);
         RadioButton windows = choice(computers, "ZG（Windows）");
         linux = choice(computers, "AS-24000470（Linux）");
@@ -170,39 +195,36 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
             if (connected) session.disconnect();
             else connect();
         });
-        connectButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff006670));
+        connectButton.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                panel(0xff10786c, 14), null));
         connectButton.setTextColor(Color.WHITE);
+        connectButton.setTextSize(17);
+        connectButton.setTypeface(null, Typeface.BOLD);
         LinearLayout.LayoutParams connectSize = new LinearLayout.LayoutParams(-1, dp(52));
-        connectSize.topMargin = dp(16);
+        connectSize.topMargin = dp(22);
         form.addView(connectButton, connectSize);
         root.addView(connectionPage);
 
         operationPage = new FrameLayout(this);
         operationPage.setBackgroundColor(Color.BLACK);
-        video = new TextureView(this);
-        video.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-            @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                awaitingRenderCount.set(false);
+        // Keep input in viewport coordinates while the compositor scales the video layer.
+        video = new FrameLayout(this);
+        videoSurface = new SurfaceView(this);
+        videoSurface.setVisibility(View.GONE);
+        video.addView(videoSurface, new FrameLayout.LayoutParams(-1, -1));
+        videoSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {
                 lastPresentedFrame = rendered.get();
-                lastSurfaceTimestamp = Long.MIN_VALUE;
-                renderer.createEglSurface(surface);
+                renderer.createEglSurface(holder.getSurface());
             }
 
-            @Override public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
 
-            @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
-                awaitingRenderCount.set(false);
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
                 renderer.releaseEglSurface(done::countDown);
                 org.webrtc.ThreadUtils.awaitUninterruptibly(done);
-                return true;
-            }
-
-            @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) {
-                if (surface.getTimestamp() == lastSurfaceTimestamp) return;
-                // The consumer can latch the texture before the EGL render listener runs.
-                awaitingRenderCount.set(true);
-                checkPresentedFrame();
+                lastPresentedFrame = rendered.get();
             }
         });
         video.setContentDescription("远程桌面画面");
@@ -285,8 +307,20 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         RadioButton option = new RadioButton(this);
         option.setId(View.generateViewId());
         option.setText(title);
-        option.setMinHeight(dp(48));
-        group.addView(option);
+        option.setTextSize(16);
+        option.setTextColor(0xff193349);
+        option.setButtonTintList(ColorStateList.valueOf(0xff12786e));
+        option.setPadding(dp(8), dp(12), dp(8), dp(12));
+        option.setMinHeight(dp(56));
+        GradientDrawable selected = panel(0xffe8f7f3, 14);
+        selected.setStroke(dp(1), 0xff27978b);
+        StateListDrawable rows = new StateListDrawable();
+        rows.addState(new int[]{android.R.attr.state_checked}, selected);
+        rows.addState(new int[]{}, panel(0xfff1f5f8, 14));
+        option.setBackground(new RippleDrawable(ColorStateList.valueOf(0x1912786e), rows, null));
+        RadioGroup.LayoutParams row = new RadioGroup.LayoutParams(-1, -2);
+        row.topMargin = dp(8);
+        group.addView(option, row);
         return option;
     }
 
@@ -469,6 +503,8 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         port.setEnabled(!connected);
         if (pageChanged) {
             connectionPage.setVisibility(showDesktop ? View.GONE : View.VISIBLE);
+            // Hiding only the parent can leave the Surface and its EGL buffers alive.
+            videoSurface.setVisibility(showDesktop ? View.VISIBLE : View.GONE);
             operationPage.setVisibility(showDesktop ? View.VISIBLE : View.GONE);
             if (Build.VERSION.SDK_INT >= 30)
                 getWindow().setSoftInputMode(showDesktop ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
@@ -485,7 +521,6 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             renderer.clearImage();
             quality.setVisibility(View.GONE);
-            awaitingRenderCount.set(false);
             lastPresentedFrame = lastReportedFrame = rendered.get();
             videoWidth = videoHeight = 0;
             lastReport = 0;
@@ -519,7 +554,7 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         else super.onBackPressed();
     }
 
-    private void setVideoSize(int width, int height) {
+    void setVideoSize(int width, int height) {
         if (!connected || (videoWidth == width && videoHeight == height)) return;
         videoWidth = width;
         videoHeight = height;
@@ -528,13 +563,10 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
     }
 
     private void checkPresentedFrame() {
-        SurfaceTexture surface = video.getSurfaceTexture();
-        if (surface == null || operationPage.getVisibility() != View.VISIBLE) return;
-        long timestamp = surface.getTimestamp();
+        // WebRTC calls the render listener after swapping a video buffer, never for clearImage.
+        if (!videoSurface.isShown() || !videoSurface.getHolder().getSurface().isValid()) return;
         int frame = rendered.get();
-        if (timestamp == lastSurfaceTimestamp || frame == lastPresentedFrame) return;
-        awaitingRenderCount.set(false);
-        lastSurfaceTimestamp = timestamp;
+        if (frame == lastPresentedFrame) return;
         lastPresentedFrame = frame;
         session.picturePresented();
     }
@@ -553,9 +585,10 @@ public final class RemoteActivity extends Activity implements RemoteSession.List
         float left = (width - shownWidth) / 2 + offsetX;
         float top = (height - shownHeight) / 2 + offsetY;
         videoBounds.set(left, top, left + shownWidth, top + shownHeight);
-        videoTransform.setScale(shownWidth / width, shownHeight / height);
-        videoTransform.postTranslate(left, top);
-        video.setTransform(videoTransform);
+        videoSurface.setScaleX(shownWidth / width);
+        videoSurface.setScaleY(shownHeight / height);
+        videoSurface.setTranslationX(offsetX);
+        videoSurface.setTranslationY(offsetY);
     }
 
     @Override public void statistics(int width, int height, double decodedFps, long received, long lost) {
